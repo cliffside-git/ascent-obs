@@ -947,6 +947,11 @@ EXPORT bool gs_duplicator_get_frame_info(gs_duplicator_t *duplicator,
 					 uint64_t *generation,
 					 int64_t *last_present_qpc);
 // ASCENT_EDIT_END: frame provenance for follow-window capture
+// ASCENT_EDIT_START: DXGI refusal reported to monitor capture
+/** the HRESULT that made the last gs_duplicator_create call return NULL
+ * (0 when it didn't, or when the graphics module can't tell) */
+EXPORT long gs_duplicator_get_create_error(void);
+// ASCENT_EDIT_END: DXGI refusal reported to monitor capture
 
 EXPORT bool gs_can_adapter_fast_clear(void);
 

@@ -26,6 +26,14 @@ winrt_capture_get_color_space(const struct winrt_capture *capture);
 EXPORT void winrt_capture_render(struct winrt_capture *capture);
 EXPORT uint32_t winrt_capture_width(const struct winrt_capture *capture);
 EXPORT uint32_t winrt_capture_height(const struct winrt_capture *capture);
+// ASCENT_EDIT_START: frame provenance for follow-window capture
+/** whether the capture holds an image; |generation| counts frames copied and
+ * |last_frame_qpc| is the QueryPerformanceCounter time the last one was
+ * composed (0: none yet) */
+EXPORT BOOL winrt_capture_get_frame_info(const struct winrt_capture *capture,
+					 uint64_t *generation,
+					 int64_t *last_frame_qpc);
+// ASCENT_EDIT_END: frame provenance for follow-window capture
 
 EXPORT void winrt_capture_thread_start();
 EXPORT void winrt_capture_thread_stop();

@@ -381,6 +381,7 @@ void TestRefusedMonitor(HMONITOR monitor) {
   // long enough for the old code's 3 s retries to show
   Run refused = CapturePass(monitor, 7.0);
   PrintLines("Duplicat");
+  PrintLines("duplication refused");
   CHECK(duplicate_output1_calls >= 1);
   CHECK(CountLines("Failed to DuplicateOutput1 (887A0004)") == 1);
   CHECK(CountLines("DXGI duplication refused") == 1);

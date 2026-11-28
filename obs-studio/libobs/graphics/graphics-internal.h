@@ -328,6 +328,9 @@ struct gs_exports {
 					     uint64_t *generation,
 					     int64_t *last_present_qpc);
 	// ASCENT_EDIT_END: frame provenance for follow-window capture
+	// ASCENT_EDIT_START: DXGI refusal reported to monitor capture
+	long (*device_duplicator_get_create_error)(gs_device_t *device);
+	// ASCENT_EDIT_END: DXGI refusal reported to monitor capture
 
 	bool (*device_can_adapter_fast_clear)(gs_device_t *device);
 

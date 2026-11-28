@@ -3148,6 +3148,19 @@ bool gs_duplicator_get_frame_info(gs_duplicator_t *duplicator,
 }
 // ASCENT_EDIT_END: frame provenance for follow-window capture
 
+// ASCENT_EDIT_START: DXGI refusal reported to monitor capture
+long gs_duplicator_get_create_error(void)
+{
+	if (!gs_valid("gs_duplicator_get_create_error"))
+		return 0;
+	if (!thread_graphics->exports.device_duplicator_get_create_error)
+		return 0;
+
+	return thread_graphics->exports.device_duplicator_get_create_error(
+		thread_graphics->device);
+}
+// ASCENT_EDIT_END: DXGI refusal reported to monitor capture
+
 bool gs_can_adapter_fast_clear(void)
 {
 	if (!gs_valid("gs_can_adapter_fast_clear"))
