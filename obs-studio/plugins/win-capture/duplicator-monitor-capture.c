@@ -444,7 +444,6 @@ static void check_dxgi_refused(struct duplicator_capture *capture)
 		     "this monitor",
 		     capture->monitor_id, (unsigned long)hr);
 	capture->method = METHOD_WGC;
-	capture->reset_timeout = RESET_INTERVAL_SEC;
 }
 // ASCENT_EDIT_END: WGC when DXGI refuses the monitor
 
@@ -805,6 +804,28 @@ static void duplicator_capture_tick(void *data, float seconds)
 	obs_enter_graphics();
 
 	if (capture->method == METHOD_WGC) {
+		// ASCENT_EDIT_START: WGC when DXGI refuses the monitor
+		/* a session that stopped (closed, a format change) restarts here:
+		 * the follow-window guard shows BRB without rendering the source,
+		 * so the render's own cleanup may never run */
+		if (capture->capture_winrt &&
+		    !capture->exports.winrt_capture_active(
+			    capture->capture_winrt)) {
+			capture->exports.winrt_capture_free(
+				capture->capture_winrt);
+			capture->capture_winrt = NULL;
+		}
+		/* the image's origin on the desktop, for the frame info (the DXGI
+		 * path gets it from the output, which restarts on layout changes;
+		 * a WGC session doesn't) */
+		if (capture->capture_winrt) {
+			MONITORINFO mi = {sizeof(mi)};
+			if (GetMonitorInfo(capture->handle, &mi)) {
+				capture->x = mi.rcMonitor.left;
+				capture->y = mi.rcMonitor.top;
+			}
+		}
+		// ASCENT_EDIT_END: WGC when DXGI refuses the monitor
 		if (capture->reset_wgc && capture->capture_winrt) {
 			capture->exports.winrt_capture_free(
 				capture->capture_winrt);
@@ -838,19 +859,6 @@ static void duplicator_capture_tick(void *data, float seconds)
 						}
 					}
 				}
-
-				// ASCENT_EDIT_START: WGC when DXGI refuses the monitor
-				/* the image's origin on the desktop, for the frame
-				 * info (the DXGI path gets it from the output) */
-				if (capture->capture_winrt) {
-					MONITORINFO mi = {sizeof(mi)};
-					if (GetMonitorInfo(capture->handle,
-							   &mi)) {
-						capture->x = mi.rcMonitor.left;
-						capture->y = mi.rcMonitor.top;
-					}
-				}
-				// ASCENT_EDIT_END: WGC when DXGI refuses the monitor
 
 				capture->reset_timeout = 0.0f;
 			}
@@ -896,6 +904,12 @@ static void duplicator_capture_tick(void *data, float seconds)
 				}
 
 				capture->reset_timeout = 0.0f;
+				// ASCENT_EDIT_START: WGC when DXGI refuses the monitor
+				/* switched to WGC: start it on the next tick */
+				if (capture->method == METHOD_WGC)
+					capture->reset_timeout =
+						RESET_INTERVAL_SEC;
+				// ASCENT_EDIT_END: WGC when DXGI refuses the monitor
 			}
 		}
 

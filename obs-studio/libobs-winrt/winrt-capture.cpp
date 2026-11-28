@@ -129,14 +129,13 @@ static DXGI_FORMAT get_pixel_format(HWND window, HMONITOR monitor,
 #include <util/util_uint64.h>
 
 /* the QPC time the frame was composed: SystemRelativeTime is QPC-based, in
- * 100 ns units; when it can't be read, now (the frame is at least this old) */
+ * 100 ns units; 0 (unknown, so never fresh for the guard) when it can't be
+ * read */
 static int64_t frame_qpc(
 	const winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame &frame)
 {
 	LARGE_INTEGER freq;
-	LARGE_INTEGER now;
 	QueryPerformanceFrequency(&freq);
-	QueryPerformanceCounter(&now);
 	try {
 		const int64_t ticks = frame.SystemRelativeTime().count();
 		if (ticks > 0)
@@ -145,7 +144,7 @@ static int64_t frame_qpc(
 						       10000000ULL);
 	} catch (...) {
 	}
-	return now.QuadPart;
+	return 0;
 }
 // ASCENT_EDIT_END: frame provenance for follow-window capture
 

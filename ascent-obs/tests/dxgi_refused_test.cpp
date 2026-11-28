@@ -286,6 +286,7 @@ struct Run {
   bool area_is_monitor = false;
   bool present_in_run = false;
   int game_decisions = 0;
+  double first_frame_s = -1.;  // from the source's creation
 };
 
 // One follow-window pass on |monitor| for up to |seconds|: the recorder's
@@ -339,6 +340,9 @@ Run CapturePass(HMONITOR monitor, double seconds) {
     in.now_ns = os_gettime_ns();
     run.last = Decide(in, settle).reason;
     if (in.frame.valid) {
+      if (!run.frame_valid) {
+        run.first_frame_s = (os_gettime_ns() - start_ns) / 1e9;
+      }
       run.frame_valid = true;
       run.area_is_monitor = in.frame.area == monitor_rect;
       run.present_in_run = in.frame.present_ns > start_ns &&
@@ -351,9 +355,9 @@ Run CapturePass(HMONITOR monitor, double seconds) {
   obs_source_dec_showing(source);
   os_sleep_ms(500);
   printf("  guard: first %s, last %s; frame valid %d, area is the monitor %d, "
-         "composed during the pass %d\n",
+         "composed during the pass %d, first frame after %.1f s\n",
          ReasonName(run.first), ReasonName(run.last), run.frame_valid,
-         run.area_is_monitor, run.present_in_run);
+         run.area_is_monitor, run.present_in_run, run.first_frame_s);
   return run;
 }
 
@@ -389,6 +393,8 @@ void TestRefusedMonitor(HMONITOR monitor) {
   CHECK(refused.frame_valid);
   CHECK(refused.area_is_monitor);
   CHECK(refused.present_in_run);
+  // WGC starts on the tick after the refusal, not after another 3 s retry
+  CHECK(refused.first_frame_s >= 0. && refused.first_frame_s < 1.5);
   CHECK(refused.last == Reason::kGame);
 
   printf("the next pass on that monitor goes straight to WGC\n");
