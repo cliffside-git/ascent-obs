@@ -29,20 +29,25 @@ int failures = 0;
     }                                                        \
   } while (0)
 
-using EnumDisplayDevicesAFn = BOOL(WINAPI*)(LPCSTR, DWORD, PDISPLAY_DEVICEA,
-                                            DWORD);
-EnumDisplayDevicesAFn real_enum_display_devices = nullptr;
 bool fail_enum_display_devices = false;
 int enum_display_devices_calls = 0;
 
-BOOL WINAPI StubEnumDisplayDevicesA(LPCSTR device, DWORD index,
-                                    PDISPLAY_DEVICEA out, DWORD flags) {
+// answers for itself either way, so the result doesn't depend on whether
+// this PC's displays have monitor devices
+BOOL WINAPI StubEnumDisplayDevicesA(LPCSTR, DWORD, PDISPLAY_DEVICEA out,
+                                    DWORD) {
   enum_display_devices_calls++;
   if (fail_enum_display_devices) {
     SetLastError(ERROR_NOT_FOUND);
     return FALSE;
   }
-  return real_enum_display_devices(device, index, out, flags);
+  strcpy_s(out->DeviceName, "\\\\.\\DISPLAY1\\Monitor0");
+  strcpy_s(out->DeviceString, "Generic PnP Monitor");
+  strcpy_s(out->DeviceID,
+           "\\\\?\\DISPLAY#TST0001#1&2&0&UID1#"
+           "{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}");
+  out->StateFlags = DISPLAY_DEVICE_ACTIVE | DISPLAY_DEVICE_ATTACHED;
+  return TRUE;
 }
 
 int PatchImport(HMODULE module, void* real, void* stub) {
@@ -226,10 +231,9 @@ int main(int argc, char** argv) {
   }
 
   CHECK(LoadModule(argv[1], "win-capture"));
-  real_enum_display_devices = (EnumDisplayDevicesAFn)GetProcAddress(
-      GetModuleHandleA("user32.dll"), "EnumDisplayDevicesA");
   CHECK(PatchImport(GetModuleHandleA("win-capture.dll"),
-                    (void*)real_enum_display_devices,
+                    (void*)GetProcAddress(GetModuleHandleA("user32.dll"),
+                                          "EnumDisplayDevicesA"),
                     (void*)StubEnumDisplayDevicesA) > 0);
 
   TestThisPcsMonitors();
