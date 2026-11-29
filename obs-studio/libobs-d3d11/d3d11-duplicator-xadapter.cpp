@@ -405,6 +405,8 @@ HRESULT Bridge::CopyOnce(ID3D11Texture2D *frame, ID3D11Texture2D *target)
 		}
 		dst_context_->CopyResource(target, dst_shared_.Get());
 		dst_mutex_->ReleaseSync(0);
+		dst_context_->End(dst_done_.Get());
+		dst_pending_ = true;
 		return S_OK;
 
 	case CopyMode::kStaging: {

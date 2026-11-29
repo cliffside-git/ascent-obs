@@ -419,6 +419,13 @@ EXPORT bool gs_duplicator_update_frame(gs_duplicator_t *d)
 		     "gs_duplicator_update_frame: Failed to update "
 		     "frame (%08lX)",
 		     hr);
+		// ASCENT_EDIT_START: second duplication device on hybrid-GPU PCs
+		/* the second device may be lost (DXGI_ERROR_DEVICE_REMOVED)
+		 * while the render device is fine, and OBS only rebuilds the
+		 * render device: restart the duplication */
+		if (d->elsewhere)
+			return false;
+		// ASCENT_EDIT_END: second duplication device on hybrid-GPU PCs
 		return true;
 	}
 
