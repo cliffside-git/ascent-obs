@@ -15,6 +15,7 @@
 #include <d3d11.h>
 #include <dxgi1_5.h>
 #include <obs.hpp>
+#include <graphics/vec4.h>
 #include <util/platform.h>
 #include <atomic>
 #include <cstdarg>
@@ -62,18 +63,55 @@ const int kDuplicateOutput1Slot = 26;
 
 std::atomic<int> duplicate_output1_calls{0};
 std::atomic<int> duplicate_output_calls{0};
+// calls from a device that isn't refused, which reach the real method
+std::atomic<int> duplicate_output1_passed{0};
 
-HRESULT STDMETHODCALLTYPE StubDuplicateOutput1(IDXGIOutput5*, IUnknown*, UINT,
-                                               UINT, const DXGI_FORMAT*,
+// Windows refusing every device (the hybrid PC as #12 saw it), or only
+// libobs's render device (a hybrid PC where a second device on the GPU that
+// drives the monitor may duplicate)
+enum class Refuse { kNone, kAll, kRenderDevice };
+Refuse refuse = Refuse::kNone;
+IUnknown* render_device = nullptr;
+
+struct CodePatch;
+void SetPatch(CodePatch& p, bool on);
+extern CodePatch patch_duplicate_output1;
+extern CodePatch patch_duplicate_output;
+
+bool Refused(IUnknown* device) {
+  return refuse == Refuse::kAll ||
+         (refuse == Refuse::kRenderDevice && device == render_device);
+}
+
+HRESULT STDMETHODCALLTYPE StubDuplicateOutput1(IDXGIOutput5* self,
+                                               IUnknown* device, UINT flags,
+                                               UINT count,
+                                               const DXGI_FORMAT* formats,
                                                IDXGIOutputDuplication** out) {
   duplicate_output1_calls++;
+  if (!Refused(device)) {
+    // the real method, with its own code back for the call (duplication
+    // runs on the graphics thread only)
+    duplicate_output1_passed++;
+    SetPatch(patch_duplicate_output1, false);
+    HRESULT hr = self->DuplicateOutput1(device, flags, count, formats, out);
+    SetPatch(patch_duplicate_output1, true);
+    return hr;
+  }
   if (out) *out = nullptr;
   return DXGI_ERROR_UNSUPPORTED;
 }
 
-HRESULT STDMETHODCALLTYPE StubDuplicateOutput(IDXGIOutput1*, IUnknown*,
+HRESULT STDMETHODCALLTYPE StubDuplicateOutput(IDXGIOutput1* self,
+                                              IUnknown* device,
                                               IDXGIOutputDuplication** out) {
   duplicate_output_calls++;
+  if (!Refused(device)) {
+    SetPatch(patch_duplicate_output, false);
+    HRESULT hr = self->DuplicateOutput(device, out);
+    SetPatch(patch_duplicate_output, true);
+    return hr;
+  }
   if (out) *out = nullptr;
   return DXGI_ERROR_UNSUPPORTED;
 }
@@ -81,7 +119,8 @@ HRESULT STDMETHODCALLTYPE StubDuplicateOutput(IDXGIOutput1*, IUnknown*,
 // DXGI gives output objects their own vtables, so a vtable patch doesn't
 // reach libobs-d3d11's outputs. Instead the method's code starts with
 // "mov rax, stub; jmp rax" while refusing, and gets its bytes back after.
-// The real method never runs while patched, so no trampoline is needed.
+// A call the stub lets through puts the bytes back for that call, so no
+// trampoline is needed.
 struct CodePatch {
   BYTE* target = nullptr;
   void* stub = nullptr;
@@ -128,9 +167,10 @@ void SetPatch(CodePatch& p, bool on) {
 }
 
 // Windows refusing desktop duplication on this PC, or not
-void SetRefuse(bool on) {
-  SetPatch(patch_duplicate_output1, on);
-  SetPatch(patch_duplicate_output, on);
+void SetRefuse(Refuse how) {
+  refuse = how;
+  SetPatch(patch_duplicate_output1, how != Refuse::kNone);
+  SetPatch(patch_duplicate_output, how != Refuse::kNone);
 }
 
 // Finds the two methods through libobs-d3d11's own adapter's first output and
@@ -167,11 +207,12 @@ HMONITOR PatchDxgi() {
     // real methods work again after
     const DXGI_FORMAT formats[] = {DXGI_FORMAT_B8G8R8A8_UNORM};
     IDXGIOutputDuplication* dup = nullptr;
+    render_device = device;
     obs_enter_graphics();
-    SetRefuse(true);
+    SetRefuse(Refuse::kAll);
     HRESULT hr1 = output5->DuplicateOutput1(device, 0, 1, formats, &dup);
     HRESULT hr = output1->DuplicateOutput(device, &dup);
-    SetRefuse(false);
+    SetRefuse(Refuse::kNone);
     HRESULT real1 = output5->DuplicateOutput1(device, 0, 1, formats, &dup);
     if (dup) dup->Release();
     dup = nullptr;
@@ -179,8 +220,33 @@ HMONITOR PatchDxgi() {
     CHECK(hr1 == DXGI_ERROR_UNSUPPORTED && duplicate_output1_calls == 1);
     CHECK(hr == DXGI_ERROR_UNSUPPORTED && duplicate_output_calls == 1);
     CHECK(SUCCEEDED(real1) && duplicate_output1_calls == 1);
+
+    // refusing only the render device: another device on the same GPU
+    // still duplicates, through the real method, and the patch stays on
+    ID3D11Device* other = nullptr;
+    HRESULT other_hr = D3D11CreateDevice(
+        adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+        &other, nullptr, nullptr);
+    CHECK(SUCCEEDED(other_hr));
+    if (other) {
+      obs_enter_graphics();
+      SetRefuse(Refuse::kRenderDevice);
+      HRESULT render1 = output5->DuplicateOutput1(device, 0, 1, formats, &dup);
+      HRESULT other1 = output5->DuplicateOutput1(other, 0, 1, formats, &dup);
+      if (dup) dup->Release();
+      dup = nullptr;
+      HRESULT render2 = output5->DuplicateOutput1(device, 0, 1, formats, &dup);
+      SetRefuse(Refuse::kNone);
+      obs_leave_graphics();
+      other->Release();
+      CHECK(render1 == DXGI_ERROR_UNSUPPORTED);
+      CHECK(SUCCEEDED(other1) && duplicate_output1_passed == 1);
+      CHECK(render2 == DXGI_ERROR_UNSUPPORTED);
+    }
     duplicate_output1_calls = 0;
     duplicate_output_calls = 0;
+    duplicate_output1_passed = 0;
   }
   if (output5) output5->Release();
   if (output1) output1->Release();
@@ -279,9 +345,46 @@ FrameFacts QueryFrame(obs_source_t* source) {
   return frame;
 }
 
+// whether the source draws a picture (not one flat colour): renders it
+// through libobs at 256x256 and reads it back
+bool DrawsPicture(obs_source_t* source) {
+  const uint32_t width = obs_source_get_width(source);
+  const uint32_t height = obs_source_get_height(source);
+  if (!width || !height) return false;
+  bool picture = false;
+  obs_enter_graphics();
+  gs_texrender_t* render = gs_texrender_create(GS_BGRA, GS_ZS_NONE);
+  gs_stagesurf_t* stage = gs_stagesurface_create(256, 256, GS_BGRA);
+  if (gs_texrender_begin(render, 256, 256)) {
+    vec4 clear;
+    vec4_zero(&clear);
+    gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+    gs_ortho(0.0f, (float)width, 0.0f, (float)height, -100.0f, 100.0f);
+    obs_source_video_render(source);
+    gs_texrender_end(render);
+    gs_stage_texture(stage, gs_texrender_get_texture(render));
+    uint8_t* data = nullptr;
+    uint32_t linesize = 0;
+    if (gs_stagesurface_map(stage, &data, &linesize)) {
+      const uint32_t first = *(uint32_t*)data;
+      for (uint32_t y = 0; y < 256 && !picture; y++) {
+        for (uint32_t x = 0; x < 256 && !picture; x++) {
+          picture = *(uint32_t*)(data + y * linesize + x * 4) != first;
+        }
+      }
+      gs_stagesurface_unmap(stage);
+    }
+  }
+  gs_stagesurface_destroy(stage);
+  gs_texrender_destroy(render);
+  obs_leave_graphics();
+  return picture;
+}
+
 struct Run {
   Reason first = Reason::kUnknown;
   Reason last = Reason::kUnknown;
+  bool picture = false;
   bool frame_valid = false;
   bool area_is_monitor = false;
   bool present_in_run = false;
@@ -350,14 +453,17 @@ Run CapturePass(HMONITOR monitor, double seconds) {
     }
     if (run.last == Reason::kGame && ++run.game_decisions >= 5) break;
   }
+  run.picture = DrawsPicture(source);
   // hidden, the capture frees its duplicator on the next tick (libobs shares
   // one duplicator per monitor, so the next pass would reuse a live one)
   obs_source_dec_showing(source);
   os_sleep_ms(500);
   printf("  guard: first %s, last %s; frame valid %d, area is the monitor %d, "
-         "composed during the pass %d, first frame after %.1f s\n",
+         "composed during the pass %d, first frame after %.1f s, draws a "
+         "picture %d\n",
          ReasonName(run.first), ReasonName(run.last), run.frame_valid,
-         run.area_is_monitor, run.present_in_run, run.first_frame_s);
+         run.area_is_monitor, run.present_in_run, run.first_frame_s,
+         run.picture);
   return run;
 }
 
@@ -368,27 +474,61 @@ void ClearLog() {
 
 void TestRefusedMonitor(HMONITOR monitor) {
   printf("DXGI duplicates: the DXGI path, as before\n");
-  SetRefuse(false);
+  SetRefuse(Refuse::kNone);
   ClearLog();
   Run works = CapturePass(monitor, 6.0);
   CHECK(works.last == Reason::kGame);
   CHECK(works.area_is_monitor);
+  CHECK(works.picture);
   CHECK(CountLines("Failed to DuplicateOutput") == 0);
   CHECK(CountLines("DXGI duplication refused") == 0);
+  CHECK(CountLines("on a second device") == 0);
   CHECK(CountLines("\tmethod: DXGI") > 0);
   CHECK(CountLines("\tmethod: WGC") == 0);
 
-  printf("DXGI refuses with 887A0004 (ticket 1284): WGC, once\n");
-  SetRefuse(true);
+  printf("DXGI refuses the render device only (a hybrid PC where the GPU "
+         "driving the monitor may duplicate): DXGI on a second device\n");
+  SetRefuse(Refuse::kRenderDevice);
   ClearLog();
   duplicate_output1_calls = 0;
+  duplicate_output1_passed = 0;
+  Run second = CapturePass(monitor, 7.0);
+  PrintLines("Duplicat");
+  PrintLines("second device");
+  CHECK(duplicate_output1_calls >= 2);
+  CHECK(duplicate_output1_passed >= 1);
+  CHECK(CountLines("on a second device") == 1);
+  CHECK(CountLines("copy: shared texture") == 1);
+  CHECK(CountLines("Failed to DuplicateOutput") == 0);
+  CHECK(CountLines("DXGI duplication refused") == 0);
+  // still DXGI, so no WGC session hides the pointer, and the capture draws
+  // it with its own cursor capture as before
+  CHECK(CountLines("\tmethod: DXGI") > 0);
+  CHECK(CountLines("\tmethod: WGC") == 0);
+  CHECK(second.frame_valid);
+  CHECK(second.area_is_monitor);
+  CHECK(second.present_in_run);
+  CHECK(second.first_frame_s >= 0. && second.first_frame_s < 1.5);
+  CHECK(second.picture);
+  CHECK(second.last == Reason::kGame);
+
+  printf("DXGI refuses every device with 887A0004 (ticket 1284): the second "
+         "device fails too, then WGC, once\n");
+  SetRefuse(Refuse::kAll);
+  ClearLog();
+  duplicate_output1_calls = 0;
+  duplicate_output1_passed = 0;
   // long enough for the old code's 3 s retries to show
   Run refused = CapturePass(monitor, 7.0);
   PrintLines("Duplicat");
   PrintLines("duplication refused");
-  CHECK(duplicate_output1_calls >= 1);
+  PrintLines("second device");
+  CHECK(duplicate_output1_calls >= 2);
+  CHECK(duplicate_output1_passed == 0);
+  CHECK(CountLines("second device couldn't duplicate") == 1);
   CHECK(CountLines("Failed to DuplicateOutput1 (887A0004)") == 1);
   CHECK(CountLines("DXGI duplication refused") == 1);
+  CHECK(refused.picture);
   CHECK(refused.first == Reason::kCaptureMismatch);
   CHECK(refused.frame_valid);
   CHECK(refused.area_is_monitor);
@@ -408,7 +548,7 @@ void TestRefusedMonitor(HMONITOR monitor) {
   CHECK(CountLines("\tmethod: WGC") > 0);
   CHECK(again.area_is_monitor);
   CHECK(again.last == Reason::kGame);
-  SetRefuse(false);
+  SetRefuse(Refuse::kNone);
 }
 }  // namespace
 
