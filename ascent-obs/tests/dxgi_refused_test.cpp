@@ -1,15 +1,19 @@
-// When Windows refuses desktop duplication of the recorded monitor with
-// DXGI_ERROR_UNSUPPORTED (887A0004), OBS's monitor_capture captures that
-// monitor with WGC instead, and the follow-window guard gets real frames
-// (ticket 1284: a Windows 10 PC with the Intel iGPU enabled next to an RTX,
-// where every DuplicateOutput1 failed with 887A0004, every 3 s for whole
-// matches, and every recording was BRB for "capture_mismatch").
+// When Windows refuses desktop duplication of the recorded monitor on the
+// render device with DXGI_ERROR_UNSUPPORTED (887A0004), libobs-d3d11
+// duplicates it on a second device and copies the frames to the render
+// device, so capture stays on DXGI (WGC would hide the pointer in fullscreen
+// games). Only when no device may duplicate it does OBS's monitor_capture
+// capture that monitor with WGC, and the follow-window guard gets real frames
+// either way (ticket 1284: a Windows 10 PC with the Intel iGPU enabled next to
+// an RTX, where every DuplicateOutput1 failed with 887A0004, every 3 s for
+// whole matches, and every recording was BRB for "capture_mismatch").
 // This PC's DXGI duplicates fine, so the test makes the DXGI output's
-// DuplicateOutput1 and DuplicateOutput jump to stubs that refuse, the way
-// Windows does on a hybrid PC (Microsoft KB 3019314: both calls fail there).
+// DuplicateOutput1 and DuplicateOutput jump to stubs that refuse the render
+// device, or every device, the way Windows does on a hybrid PC (Microsoft
+// KB 3019314: both calls fail there).
 // Loads the built win-capture plugin (with libobs-d3d11 and libobs-winrt) and
 // creates monitor_capture with the recorder's follow-window settings.
-// Captures this PC's first monitor through WGC for a few seconds.
+// Captures this PC's first monitor through DXGI and WGC for a few seconds.
 // Built and run against a local OBS build by scripts/run_tests.ps1.
 #include <windows.h>
 #include <d3d11.h>
@@ -511,6 +515,26 @@ void TestRefusedMonitor(HMONITOR monitor) {
   CHECK(second.first_frame_s >= 0. && second.first_frame_s < 1.5);
   CHECK(second.picture);
   CHECK(second.last == Reason::kGame);
+
+  printf("the same with the CPU copy, the mode a second device on another "
+         "GPU gets (forced: this PC has one GPU with monitors)\n");
+  SetEnvironmentVariableA("ASCENT_DUPLICATOR_COPY", "cpu");
+  ClearLog();
+  duplicate_output1_passed = 0;
+  Run cpu = CapturePass(monitor, 7.0);
+  SetEnvironmentVariableA("ASCENT_DUPLICATOR_COPY", nullptr);
+  PrintLines("second device");
+  PrintLines("copy from the second device");
+  CHECK(duplicate_output1_passed >= 1);
+  CHECK(CountLines("copy: CPU copy") == 1);
+  CHECK(CountLines("copy from the second device failed") == 0);
+  CHECK(CountLines("DXGI duplication refused") == 0);
+  CHECK(CountLines("\tmethod: WGC") == 0);
+  CHECK(cpu.frame_valid);
+  CHECK(cpu.area_is_monitor);
+  CHECK(cpu.present_in_run);
+  CHECK(cpu.picture);
+  CHECK(cpu.last == Reason::kGame);
 
   printf("DXGI refuses every device with 887A0004 (ticket 1284): the second "
          "device fails too, then WGC, once\n");
