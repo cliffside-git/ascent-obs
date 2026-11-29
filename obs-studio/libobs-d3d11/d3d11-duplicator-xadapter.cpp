@@ -387,13 +387,22 @@ HRESULT Bridge::CopyOnce(ID3D11Texture2D *frame, ID3D11Texture2D *target)
 	switch (mode_) {
 	case CopyMode::kSharedTexture:
 		/* key 0: the source may write; key 1: the destination may
-		 * read. The mutex orders the two GPUs' work. */
-		if (FAILED(hr = src_mutex_->AcquireSync(0, 1000)))
-			return hr;
+		 * read. The mutex orders the two GPUs' work. AcquireSync's
+		 * WAIT_TIMEOUT and WAIT_ABANDONED aren't FAILED() codes, so
+		 * anything but S_OK is a failure, and the texture is made
+		 * again on the next copy (its key may be stuck) */
+		hr = src_mutex_->AcquireSync(0, 1000);
+		if (hr != S_OK) {
+			ReleaseResources();
+			return FAILED(hr) ? hr : DXGI_ERROR_WAIT_TIMEOUT;
+		}
 		src_context_->CopyResource(src_shared_.Get(), frame);
 		src_mutex_->ReleaseSync(1);
-		if (FAILED(hr = dst_mutex_->AcquireSync(1, 1000)))
-			return hr;
+		hr = dst_mutex_->AcquireSync(1, 1000);
+		if (hr != S_OK) {
+			ReleaseResources();
+			return FAILED(hr) ? hr : DXGI_ERROR_WAIT_TIMEOUT;
+		}
 		dst_context_->CopyResource(target, dst_shared_.Get());
 		dst_mutex_->ReleaseSync(0);
 		return S_OK;

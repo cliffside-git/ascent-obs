@@ -17,6 +17,9 @@ target_sources(
           d3d11-texture3d.cpp
           d3d11-vertexbuffer.cpp
           d3d11-duplicator.cpp
+          # ASCENT_EDIT: second duplication device on hybrid-GPU PCs
+          d3d11-duplicator-xadapter.cpp
+          d3d11-duplicator-xadapter.hpp
           d3d11-rebuild.cpp
           d3d11-zstencilbuffer.cpp)
 

@@ -243,10 +243,11 @@ int main() {
          others.size());
 
   printf("DuplicateOnOwnDevice picks the GPU that drives the monitor\n");
-  const DXGI_FORMAT formats[] = {DXGI_FORMAT_R16G16B16A16_FLOAT,
-                                 DXGI_FORMAT_B8G8R8A8_UNORM};
+  // BGRA only, so an HDR desktop arrives as 8-bit too and the test's
+  // textures and read-backs (4 bytes a pixel) match it
+  const DXGI_FORMAT formats[] = {DXGI_FORMAT_B8G8R8A8_UNORM};
   xadapter::Duplication dup;
-  HRESULT hr = xadapter::DuplicateOnOwnDevice(output.Get(), formats, 2, &dup);
+  HRESULT hr = xadapter::DuplicateOnOwnDevice(output.Get(), formats, 1, &dup);
   printf("  hr %08lX on %s; attempts: %s\n", (unsigned long)hr,
          Narrow(dup.adapter_name.c_str()).c_str(),
          dup.attempts.empty() ? "-" : dup.attempts.c_str());
@@ -263,6 +264,10 @@ int main() {
       GrabDesktop(dup_gpu, dup.duplication.Get());
   CHECK(desktop != nullptr);
   if (!desktop) return 1;
+  D3D11_TEXTURE2D_DESC desktop_desc;
+  desktop->GetDesc(&desktop_desc);
+  CHECK(desktop_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM);
+  if (desktop_desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) return 1;
   dup.duplication.Reset();
 
   printf("same GPU, second device: the shared texture\n");

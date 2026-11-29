@@ -57,6 +57,7 @@ void gs_duplicator::Start()
 	/* a restart starts over on the render device */
 	bridge.reset();
 	elsewhere.reset();
+	bridge_failing = false;
 	// ASCENT_EDIT_END: second duplication device on hybrid-GPU PCs
 
 	hr = output->QueryInterface(IID_PPV_ARGS(output5.Assign()));
@@ -379,17 +380,13 @@ static inline bool copy_texture(gs_duplicator_t *d, ID3D11Texture2D *tex)
 		/* the frame is on the second device: copy it across */
 		const HRESULT hr =
 			d->bridge->Copy(tex, d->texture->texture.Get());
-		if (FAILED(hr)) {
-			if (!d->bridge_failing)
-				blog(LOG_ERROR,
-				     "gs_duplicator_update_frame: copy from the "
-				     "second device failed (%08lX)",
-				     (unsigned long)hr);
-			d->bridge_failing = true;
-			return false;
-		}
-		d->bridge_failing = false;
-		return true;
+		d->bridge_failing = FAILED(hr);
+		if (FAILED(hr))
+			blog(LOG_ERROR,
+			     "gs_duplicator_update_frame: copy from the second "
+			     "device failed (%08lX), restarting the duplication",
+			     (unsigned long)hr);
+		return SUCCEEDED(hr);
 	}
 	d->device->context->CopyResource(d->texture->texture, tex);
 	return true;
@@ -442,8 +439,12 @@ EXPORT bool gs_duplicator_update_frame(gs_duplicator_t *d)
 	const bool pointer_only = d->bridge && d->texture &&
 				  info.LastPresentTime.QuadPart == 0;
 	const bool copied = !pointer_only && copy_texture(d, tex);
-	// ASCENT_EDIT_END: second duplication device on hybrid-GPU PCs
 	d->duplicator->ReleaseFrame();
+	/* a copy from the second device that failed (its device lost, a
+	 * stuck mutex) restarts the duplication, like a lost one */
+	if (d->bridge_failing)
+		return false;
+	// ASCENT_EDIT_END: second duplication device on hybrid-GPU PCs
 	d->updated = true;
 	// ASCENT_EDIT_START: frame provenance for follow-window capture
 	/* LastPresentTime is 0 when only the pointer moved: the copied image

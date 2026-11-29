@@ -812,7 +812,7 @@ struct gs_duplicator : gs_obj {
 	 * and |bridge| moves each frame to the render device */
 	std::unique_ptr<xadapter::Duplication> elsewhere;
 	std::unique_ptr<xadapter::Bridge> bridge;
-	/* the last copy across failed (logged once per run of failures) */
+	/* the last copy across failed: the duplication restarts */
 	bool bridge_failing = false;
 
 	bool StartElsewhere(IDXGIOutput *output, HRESULT refused,
