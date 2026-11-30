@@ -221,6 +221,29 @@ inline std::vector<uint64_t> AboveGameUnknown(
   return out;
 }
 
+// Everything a cached probe checks, in a stable order: the windows above
+// the game in this probe's FindWindowExW order (cached or not), then the
+// cached ones it didn't return (enumerated after the game), in cache order;
+// never the game, never twice. The full scan checks in enumeration order
+// too, so a cache refresh that reorders |cached| never reorders occluders
+// (Codex: an order change restarts the settle).
+inline std::vector<uint64_t> OrderedCandidates(
+    const std::vector<uint64_t>& above, uint64_t game,
+    const std::vector<uint64_t>& cached) {
+  std::vector<uint64_t> out;
+  for (uint64_t w : above) {
+    if (w != game && std::find(out.begin(), out.end(), w) == out.end()) {
+      out.push_back(w);
+    }
+  }
+  for (uint64_t w : cached) {
+    if (w != game && std::find(out.begin(), out.end(), w) == out.end()) {
+      out.push_back(w);
+    }
+  }
+  return out;
+}
+
 // The windows the per-frame read checks as possibly in a shell band: the
 // scan's band, then every window named since it began, without |game| and
 // without repeats. False (do the full scan now) when the hooks aren't

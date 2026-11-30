@@ -1086,6 +1086,23 @@ void TestBandCache() {
     CHECK(AboveGameUnknown({0x40, 0x20, 0x20}, 0x40, {}).size() == 1);
   }
 
+  printf("stable order: a cache refresh that reorders the cached band "
+         "doesn't reorder what a probe checks (Codex)\n");
+  {
+    using follow_window::OrderedCandidates;
+    // B (0x20) appeared above cached A (0x10): before the refresh the cache
+    // holds [A, B] (B from its event), after it [B, A]
+    std::vector<uint64_t> before = OrderedCandidates({0x20, 0x10}, 0x40, {0x10, 0x20});
+    std::vector<uint64_t> after = OrderedCandidates({0x20, 0x10}, 0x40, {0x20, 0x10});
+    CHECK(before == after);
+    CHECK(before.size() == 2 && before[0] == 0x20 && before[1] == 0x10);
+    printf("cached windows after the game follow, in cache order; no game, no "
+           "repeats\n");
+    std::vector<uint64_t> got3 =
+        OrderedCandidates({0x20, 0x40, 0x20}, 0x40, {0x77, 0x20, 0x40, 0x66});
+    CHECK(got3.size() == 3 && got3[0] == 0x20 && got3[1] == 0x77 && got3[2] == 0x66);
+  }
+
   printf("past kMaxEventWindows named windows the note fails (overflow)\n");
   std::vector<EventWindow> many;
   bool all = true;

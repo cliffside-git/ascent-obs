@@ -635,7 +635,6 @@ Probe Win32Facts::Read(bool may_adopt) {
         p.full_scan = false;
         p.candidates = (uint32_t)cached.size();
         p.shell_band = (uint32_t)cached.size();
-        check_band(cached);
         // Events arrive asynchronously (Codex): a toast created after the
         // scan may not be named yet. FindWindowExW returns top-level windows
         // top to bottom across every band (shell, system tools such as an
@@ -674,7 +673,9 @@ Probe Win32Facts::Read(bool may_adopt) {
           }
           p.enumerated = (uint32_t)prefix.size();
           if (s.complete) {
-            check_band(AboveGameUnknown(prefix, game_bits, cached));
+            // in this probe's enumeration order, like the full scan, so a
+            // cache refresh never reorders unchanged occluders (Codex)
+            check_band(OrderedCandidates(prefix, game_bits, cached));
           }
         }
         if (!covering.empty()) {
