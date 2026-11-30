@@ -282,26 +282,32 @@ static BOOL CALLBACK enum_monitor_by_handle(HMONITOR handle, HDC hdc,
 	MONITORINFOEXA mi;
 	mi.cbSize = sizeof(mi);
 	if (GetMonitorInfoA(handle, (LPMONITORINFO)&mi)) {
-		DISPLAY_DEVICEA device;
-		device.cb = sizeof(device);
-		if (EnumDisplayDevicesA(mi.szDevice, 0, &device,
-					EDD_GET_DEVICE_INTERFACE_NAME)) {
-			// ASCENT_EDIT_START: compare the 32 bits a handle has
-			// (a zero-extended copy is the same monitor)
-			match = monitor->handle &&
-				(uint32_t)(uintptr_t)monitor->handle ==
-					(uint32_t)(uintptr_t)handle;
-			// ASCENT_EDIT_END: compare the 32 bits a handle has
-			if (match) {
-				monitor->valid = true;
-				monitor->rect = *rect;
-				monitor->handle = handle;
-				strcpy_s(monitor->device_id,
-					 _countof(monitor->device_id),
-					 mi.szDevice);
-				GetMonitorName(handle, monitor->name,
-					       _countof(monitor->name));
+		// ASCENT_EDIT_START: compare the 32 bits a handle has
+		// (a zero-extended copy is the same monitor)
+		match = monitor->handle &&
+			(uint32_t)(uintptr_t)monitor->handle ==
+				(uint32_t)(uintptr_t)handle;
+		// ASCENT_EDIT_END: compare the 32 bits a handle has
+		if (match) {
+			// ASCENT_EDIT_START: a handle match needs no monitor
+			// device; some displays have none (ticket 1281)
+			DISPLAY_DEVICEA device;
+			device.cb = sizeof(device);
+			if (!EnumDisplayDevicesA(mi.szDevice, 0, &device,
+						 EDD_GET_DEVICE_INTERFACE_NAME)) {
+				const DWORD err = GetLastError();
+				blog(LOG_WARNING,
+				     "[duplicator-monitor-capture] EnumDisplayDevices failed for %s (err %lu); matching by handle",
+				     mi.szDevice, err);
 			}
+			// ASCENT_EDIT_END: a handle match needs no monitor device
+			monitor->valid = true;
+			monitor->rect = *rect;
+			monitor->handle = handle;
+			strcpy_s(monitor->device_id,
+				 _countof(monitor->device_id), mi.szDevice);
+			GetMonitorName(handle, monitor->name,
+				       _countof(monitor->name));
 		}
 	}
 
