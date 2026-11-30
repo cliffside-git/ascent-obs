@@ -1072,6 +1072,20 @@ void TestBandCache() {
   CHECK(!BandCandidates(true, false, scan, named, 99 * kMs, kMaxAge, 0x30,
                         &got));
 
+  printf("above the game: every window FindWindowExW returns before it, in "
+         "any band, that the cache doesn't hold (Codex: an always-on-top "
+         "Task Manager heads the list, a new toast sits under it)\n");
+  {
+    using follow_window::AboveGameUnknown;
+    // 0x10 Task Manager (higher band, cached), 0x20 new toast (no event
+    // yet), 0x30 a topmost window, then the game 0x40
+    std::vector<uint64_t> got2 =
+        AboveGameUnknown({0x10, 0x20, 0x30}, 0x40, {0x10, 0x99});
+    CHECK(got2.size() == 2 && got2[0] == 0x20 && got2[1] == 0x30);
+    CHECK(AboveGameUnknown({0x10, 0x20}, 0x40, {0x10, 0x20}).empty());
+    CHECK(AboveGameUnknown({0x40, 0x20, 0x20}, 0x40, {}).size() == 1);
+  }
+
   printf("past kMaxEventWindows named windows the note fails (overflow)\n");
   std::vector<EventWindow> many;
   bool all = true;

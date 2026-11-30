@@ -637,20 +637,17 @@ Probe Win32Facts::Read(bool may_adopt) {
         p.shell_band = (uint32_t)cached.size();
         check_band(cached);
         // Events arrive asynchronously (Codex): a toast created after the
-        // scan may not be named yet. The bands above every normal window
-        // (toasts, Start, Action Center) come before the normal list's top
-        // window in FindWindowExW's order, so enumerate that prefix (about
-        // 17 windows here, against about 660 for the whole enumeration) in
-        // every probe and check any window the cache doesn't hold.
+        // scan may not be named yet. FindWindowExW returns top-level windows
+        // top to bottom across every band (shell, system tools such as an
+        // always-on-top Task Manager, topmost, normal), so the windows it
+        // returns before the game are everything above it. Enumerate that
+        // prefix in every probe and check any window the cache doesn't hold
+        // (Codex, second pass: stopping at the normal list's top missed a
+        // window under a higher-band list top). Without the game in the
+        // enumeration this is the whole enumeration: the full-scan cost,
+        // never less safe.
         if (s.complete) {
-          SetLastError(ERROR_SUCCESS);
-          HWND list_top = GetTopWindow(nullptr);
-          if (!list_top) {
-            s.complete = false;
-            p.unknown_why = "z-order list top could not be read";
-            p.unknown_error = GetLastError();
-          }
-          std::vector<uint64_t> fresh;
+          std::vector<uint64_t> prefix;
           HWND prev = nullptr;
           while (s.complete) {
             SetLastError(ERROR_SUCCESS);
@@ -664,23 +661,20 @@ Probe Win32Facts::Read(bool may_adopt) {
               }
               break;
             }
-            if (next == list_top) {
+            if ((uint64_t)(uintptr_t)next == game_bits) {
               break;
             }
-            if (++p.enumerated > kListLimit) {
+            if (prefix.size() > kListLimit) {
               s.complete = false;
               p.unknown_why = "top-level enumeration over the limit";
               break;
             }
-            const uint64_t bits = (uint64_t)(uintptr_t)next;
-            if (bits != game_bits &&
-                std::find(cached.begin(), cached.end(), bits) == cached.end()) {
-              fresh.push_back(bits);
-            }
+            prefix.push_back((uint64_t)(uintptr_t)next);
             prev = next;
           }
+          p.enumerated = (uint32_t)prefix.size();
           if (s.complete) {
-            check_band(fresh);
+            check_band(AboveGameUnknown(prefix, game_bits, cached));
           }
         }
         if (!covering.empty()) {

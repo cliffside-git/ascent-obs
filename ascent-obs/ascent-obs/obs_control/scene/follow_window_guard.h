@@ -204,6 +204,23 @@ inline void PruneEventWindows(std::vector<EventWindow>* named,
                named->end());
 }
 
+// The windows of |above| (FindWindowExW's order up to the game: everything
+// above it, in any band) that |known| (the cached candidates) doesn't hold,
+// without the game. A new window above the game whose event hasn't arrived
+// yet is one of these (s28-cheapguard, Codex).
+inline std::vector<uint64_t> AboveGameUnknown(
+    const std::vector<uint64_t>& above, uint64_t game,
+    const std::vector<uint64_t>& known) {
+  std::vector<uint64_t> out;
+  for (uint64_t w : above) {
+    if (w != game && std::find(known.begin(), known.end(), w) == known.end() &&
+        std::find(out.begin(), out.end(), w) == out.end()) {
+      out.push_back(w);
+    }
+  }
+  return out;
+}
+
 // The windows the per-frame read checks as possibly in a shell band: the
 // scan's band, then every window named since it began, without |game| and
 // without repeats. False (do the full scan now) when the hooks aren't

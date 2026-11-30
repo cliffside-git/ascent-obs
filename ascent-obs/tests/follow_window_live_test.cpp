@@ -294,6 +294,23 @@ void TestLive() {
   CHECK(Same(p));
   StopCover(&again);
 
+  printf("always on top: a topmost window from another program over a "
+         "normal (not topmost) game\n");
+  SetWindowPos(game, HWND_NOTOPMOST, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  Pump(50);
+  Cover top;
+  CHECK(StartCover(gx + 60, gy + 60, 150, 100, &top));
+  CHECK((GetWindowLongW(top.hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+  p = ReadBoth(cached, full);
+  CHECK(p.cached.snap.occluded);
+  CHECK(!p.cached.full_scan);
+  CHECK(Same(p));
+  printf("  the per-probe enumeration stopped at the game: %u of %u windows\n",
+         p.cached.enumerated, p.full.enumerated);
+  CHECK(p.cached.enumerated > 0 && p.cached.enumerated < p.full.enumerated);
+  StopCover(&top);
+
   DestroyWindow(game);
   Pump(50);
 }
