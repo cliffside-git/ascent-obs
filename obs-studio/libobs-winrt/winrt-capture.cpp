@@ -129,6 +129,29 @@ static DXGI_FORMAT get_pixel_format(HWND window, HMONITOR monitor,
 		       : sdr_format;
 }
 
+// ASCENT_EDIT_START: frame provenance for follow-window capture
+#include <util/util_uint64.h>
+
+/* the QPC time the frame was composed: SystemRelativeTime is QPC-based, in
+ * 100 ns units; 0 (unknown, so never fresh for the guard) when it can't be
+ * read */
+static int64_t frame_qpc(
+	const winrt::Windows::Graphics::Capture::Direct3D11CaptureFrame &frame)
+{
+	LARGE_INTEGER freq;
+	QueryPerformanceFrequency(&freq);
+	try {
+		const int64_t ticks = frame.SystemRelativeTime().count();
+		if (ticks > 0)
+			return (int64_t)util_mul_div64((uint64_t)ticks,
+						       (uint64_t)freq.QuadPart,
+						       10000000ULL);
+	} catch (...) {
+	}
+	return 0;
+}
+// ASCENT_EDIT_END: frame provenance for follow-window capture
+
 struct winrt_capture {
 	HWND window;
 	BOOL client_area;
@@ -141,6 +164,12 @@ struct winrt_capture {
 
 	gs_texture_t *texture;
 	bool texture_written;
+	// ASCENT_EDIT_START: frame provenance for follow-window capture
+	/* counts frames copied into |texture| and keeps the QPC time the last
+	 * one was composed (0: none yet) */
+	uint64_t frame_generation;
+	int64_t last_frame_qpc;
+	// ASCENT_EDIT_END: frame provenance for follow-window capture
 	winrt::Windows::Graphics::Capture::GraphicsCaptureItem item{nullptr};
 	winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice device{
 		nullptr};
@@ -242,6 +271,10 @@ struct winrt_capture {
 				}
 
 				texture_written = true;
+				// ASCENT_EDIT_START: frame provenance for follow-window capture
+				frame_generation++;
+				last_frame_qpc = frame_qpc(frame);
+				// ASCENT_EDIT_END: frame provenance for follow-window capture
 			}
 
 			if (frame_content_size.Width != last_size.Width ||
@@ -775,6 +808,18 @@ extern "C" EXPORT void winrt_capture_render(struct winrt_capture *capture)
 		gs_enable_framebuffer_srgb(previous);
 	}
 }
+
+// ASCENT_EDIT_START: frame provenance for follow-window capture
+extern "C" EXPORT BOOL winrt_capture_get_frame_info(
+	const struct winrt_capture *capture, uint64_t *generation,
+	int64_t *last_frame_qpc)
+{
+	*generation = capture ? capture->frame_generation : 0;
+	*last_frame_qpc = capture ? capture->last_frame_qpc : 0;
+	return capture && capture->active && capture->texture &&
+	       capture->texture_written;
+}
+// ASCENT_EDIT_END: frame provenance for follow-window capture
 
 extern "C" EXPORT uint32_t
 winrt_capture_width(const struct winrt_capture *capture)

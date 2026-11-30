@@ -197,6 +197,11 @@ EXPORT int device_duplicator_get_monitor_index(gs_device_t *device,
 }
 
 static std::unordered_map<int, gs_duplicator *> instances;
+// ASCENT_EDIT_START: DXGI refusal reported to monitor capture
+/* why the last device_duplicator_create call returned NULL (S_OK when it
+ * didn't); read on the graphics thread right after the call */
+static HRESULT last_create_hr = S_OK;
+// ASCENT_EDIT_END: DXGI refusal reported to monitor capture
 
 void reset_duplicators(void)
 {
@@ -209,6 +214,10 @@ EXPORT gs_duplicator_t *device_duplicator_create(gs_device_t *device,
 						 int monitor_idx)
 {
 	gs_duplicator *duplicator = nullptr;
+
+	// ASCENT_EDIT_START: DXGI refusal reported to monitor capture
+	last_create_hr = S_OK;
+	// ASCENT_EDIT_END: DXGI refusal reported to monitor capture
 
 	const auto it = instances.find(monitor_idx);
 	if (it != instances.end()) {
@@ -223,11 +232,17 @@ EXPORT gs_duplicator_t *device_duplicator_create(gs_device_t *device,
 
 	} catch (const char *error) {
 		blog(LOG_ERROR, "device_duplicator_create: %s", error);
+		// ASCENT_EDIT_START: DXGI refusal reported to monitor capture
+		last_create_hr = E_FAIL;
+		// ASCENT_EDIT_END: DXGI refusal reported to monitor capture
 		return nullptr;
 
 	} catch (const HRError &error) {
 		blog(LOG_ERROR, "device_duplicator_create: %s (%08lX)",
 		     error.str, error.hr);
+		// ASCENT_EDIT_START: DXGI refusal reported to monitor capture
+		last_create_hr = error.hr;
+		// ASCENT_EDIT_END: DXGI refusal reported to monitor capture
 		return nullptr;
 	}
 
@@ -331,6 +346,14 @@ EXPORT bool gs_duplicator_get_frame_info(gs_duplicator_t *duplicator,
 	return duplicator->texture != nullptr;
 }
 // ASCENT_EDIT_END: frame provenance for follow-window capture
+
+// ASCENT_EDIT_START: DXGI refusal reported to monitor capture
+EXPORT long device_duplicator_get_create_error(gs_device_t *device)
+{
+	UNUSED_PARAMETER(device);
+	return last_create_hr;
+}
+// ASCENT_EDIT_END: DXGI refusal reported to monitor capture
 
 EXPORT gs_texture_t *gs_duplicator_get_texture(gs_duplicator_t *duplicator)
 {

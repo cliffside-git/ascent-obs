@@ -230,6 +230,9 @@ bool load_graphics_imports(struct gs_exports *exports, void *module,
 	// ASCENT_EDIT_START: frame provenance for follow-window capture
 	GRAPHICS_IMPORT_OPTIONAL(gs_duplicator_get_frame_info);
 	// ASCENT_EDIT_END: frame provenance for follow-window capture
+	// ASCENT_EDIT_START: DXGI refusal reported to monitor capture
+	GRAPHICS_IMPORT_OPTIONAL(device_duplicator_get_create_error);
+	// ASCENT_EDIT_END: DXGI refusal reported to monitor capture
 	GRAPHICS_IMPORT_OPTIONAL(device_can_adapter_fast_clear);
 	GRAPHICS_IMPORT_OPTIONAL(device_texture_create_gdi);
 	GRAPHICS_IMPORT_OPTIONAL(gs_texture_get_dc);

@@ -57,6 +57,11 @@ typedef void (*PFN_winrt_capture_render)(struct winrt_capture *capture);
 typedef uint32_t (*PFN_winrt_capture_width)(const struct winrt_capture *capture);
 typedef uint32_t (*PFN_winrt_capture_height)(
 	const struct winrt_capture *capture);
+// ASCENT_EDIT_START: WGC when DXGI refuses the monitor
+typedef BOOL (*PFN_winrt_capture_get_frame_info)(
+	const struct winrt_capture *capture, uint64_t *generation,
+	int64_t *last_frame_qpc);
+// ASCENT_EDIT_END: WGC when DXGI refuses the monitor
 
 struct winrt_exports {
 	PFN_winrt_capture_supported winrt_capture_supported;
@@ -69,6 +74,9 @@ struct winrt_exports {
 	PFN_winrt_capture_render winrt_capture_render;
 	PFN_winrt_capture_width winrt_capture_width;
 	PFN_winrt_capture_height winrt_capture_height;
+	// ASCENT_EDIT_START: WGC when DXGI refuses the monitor
+	PFN_winrt_capture_get_frame_info winrt_capture_get_frame_info;
+	// ASCENT_EDIT_END: WGC when DXGI refuses the monitor
 };
 
 enum display_capture_method {
@@ -382,6 +390,72 @@ static bool get_monitor_props_by_handle(int monitor_idx, HMONITOR* out_monitor_h
 
 extern bool wgc_supported;
 
+// ASCENT_EDIT_START: WGC when DXGI refuses the monitor
+/* Monitors whose desktop duplication Windows refused with
+ * DXGI_ERROR_UNSUPPORTED (ticket 1284: a Windows 10 PC with the Intel iGPU
+ * enabled next to an RTX, where Windows treats the PC as hybrid and refuses
+ * duplication from the RTX device every time; Microsoft KB 3019314). It
+ * doesn't go away by retrying, so for the rest of the process those monitors
+ * are captured with WGC, which works across GPUs. */
+#define MAX_DXGI_REFUSED 16
+static SRWLOCK dxgi_refused_lock = SRWLOCK_INIT;
+static HMONITOR dxgi_refused_monitors[MAX_DXGI_REFUSED];
+static size_t dxgi_refused_count;
+
+static bool dxgi_refused(HMONITOR monitor)
+{
+	bool found = false;
+	AcquireSRWLockShared(&dxgi_refused_lock);
+	for (size_t i = 0; i < dxgi_refused_count && !found; i++)
+		found = dxgi_refused_monitors[i] == monitor;
+	ReleaseSRWLockShared(&dxgi_refused_lock);
+	return monitor && found;
+}
+
+/* true when it wasn't on the list yet */
+static bool add_dxgi_refused(HMONITOR monitor)
+{
+	bool added = false;
+	AcquireSRWLockExclusive(&dxgi_refused_lock);
+	bool found = false;
+	for (size_t i = 0; i < dxgi_refused_count && !found; i++)
+		found = dxgi_refused_monitors[i] == monitor;
+	if (!found && dxgi_refused_count < MAX_DXGI_REFUSED) {
+		dxgi_refused_monitors[dxgi_refused_count++] = monitor;
+		added = true;
+	}
+	ReleaseSRWLockExclusive(&dxgi_refused_lock);
+	return added;
+}
+
+static bool wgc_usable(const struct duplicator_capture *capture)
+{
+	return wgc_supported && capture->exports.winrt_capture_init_monitor &&
+	       capture->exports.winrt_capture_get_frame_info;
+}
+
+#ifndef DXGI_ERROR_UNSUPPORTED
+#define DXGI_ERROR_UNSUPPORTED ((long)0x887A0004L)
+#endif
+
+/* after gs_duplicator_create returned NULL: on DXGI_ERROR_UNSUPPORTED switch
+ * this monitor to WGC (graphics thread) */
+static void check_dxgi_refused(struct duplicator_capture *capture)
+{
+	const long hr = gs_duplicator_get_create_error();
+	if (hr != DXGI_ERROR_UNSUPPORTED || !capture->handle ||
+	    !wgc_usable(capture))
+		return;
+
+	if (add_dxgi_refused(capture->handle))
+		info("DXGI duplication refused for %s (%08lX), the desktop "
+		     "isn't on this GPU as Windows sees it: using WGC for "
+		     "this monitor",
+		     capture->monitor_id, (unsigned long)hr);
+	capture->method = METHOD_WGC;
+}
+// ASCENT_EDIT_END: WGC when DXGI refuses the monitor
+
 static struct duplicator_monitor_info find_monitor(const char *monitor_id)
 {
 	struct duplicator_monitor_info monitor = {0};
@@ -441,6 +515,11 @@ static inline void update_settings(struct duplicator_capture *capture,
 	capture->method =
 		choose_method((int)obs_data_get_int(settings, "method"),
 			      wgc_supported, monitor.handle);
+	// ASCENT_EDIT_START: WGC when DXGI refuses the monitor
+	if (capture->method == METHOD_DXGI && wgc_usable(capture) &&
+	    dxgi_refused(monitor.handle))
+		capture->method = METHOD_WGC;
+	// ASCENT_EDIT_END: WGC when DXGI refuses the monitor
 
 	strcpy_s(capture->monitor_id, _countof(capture->monitor_id),
 		 monitor.device_id);
@@ -548,6 +627,17 @@ static void duplicator_frame_info(void *data, calldata_t *cd)
 		valid = gs_duplicator_get_frame_info(
 			capture->duplicator, &generation, &present_qpc);
 	}
+	// ASCENT_EDIT_START: WGC when DXGI refuses the monitor
+	/* a WGC frame is a whole new composition of the monitor, so each one
+	 * counts; x/y are the monitor's origin, set when the capture started */
+	if (capture->method == METHOD_WGC && capture->capture_winrt &&
+	    capture->exports.winrt_capture_get_frame_info &&
+	    duplicator_capture_width(capture) != 0 &&
+	    duplicator_capture_height(capture) != 0) {
+		valid = capture->exports.winrt_capture_get_frame_info(
+			capture->capture_winrt, &generation, &present_qpc);
+	}
+	// ASCENT_EDIT_END: WGC when DXGI refuses the monitor
 
 	uint64_t present_ns = 0;
 	if (valid && present_qpc > 0) {
@@ -605,6 +695,12 @@ static bool load_winrt_imports(struct winrt_exports *exports, void *module,
 	WINRT_IMPORT(winrt_capture_render);
 	WINRT_IMPORT(winrt_capture_width);
 	WINRT_IMPORT(winrt_capture_height);
+	// ASCENT_EDIT_START: WGC when DXGI refuses the monitor
+	/* optional: without it the WGC fallback stays off */
+	exports->winrt_capture_get_frame_info =
+		(PFN_winrt_capture_get_frame_info)os_dlsym(
+			module, "winrt_capture_get_frame_info");
+	// ASCENT_EDIT_END: WGC when DXGI refuses the monitor
 
 	return success;
 }
@@ -717,6 +813,28 @@ static void duplicator_capture_tick(void *data, float seconds)
 	obs_enter_graphics();
 
 	if (capture->method == METHOD_WGC) {
+		// ASCENT_EDIT_START: WGC when DXGI refuses the monitor
+		/* a session that stopped (closed, a format change) restarts here:
+		 * the follow-window guard shows BRB without rendering the source,
+		 * so the render's own cleanup may never run */
+		if (capture->capture_winrt &&
+		    !capture->exports.winrt_capture_active(
+			    capture->capture_winrt)) {
+			capture->exports.winrt_capture_free(
+				capture->capture_winrt);
+			capture->capture_winrt = NULL;
+		}
+		/* the image's origin on the desktop, for the frame info (the DXGI
+		 * path gets it from the output, which restarts on layout changes;
+		 * a WGC session doesn't) */
+		if (capture->capture_winrt) {
+			MONITORINFO mi = {sizeof(mi)};
+			if (GetMonitorInfo(capture->handle, &mi)) {
+				capture->x = mi.rcMonitor.left;
+				capture->y = mi.rcMonitor.top;
+			}
+		}
+		// ASCENT_EDIT_END: WGC when DXGI refuses the monitor
 		if (capture->reset_wgc && capture->capture_winrt) {
 			capture->exports.winrt_capture_free(
 				capture->capture_winrt);
@@ -786,10 +904,21 @@ static void duplicator_capture_tick(void *data, float seconds)
 						capture->duplicator =
 							gs_duplicator_create(
 								dxgi_index);
+						// ASCENT_EDIT_START: WGC when DXGI refuses the monitor
+						if (!capture->duplicator)
+							check_dxgi_refused(
+								capture);
+						// ASCENT_EDIT_END: WGC when DXGI refuses the monitor
 					}
 				}
 
 				capture->reset_timeout = 0.0f;
+				// ASCENT_EDIT_START: WGC when DXGI refuses the monitor
+				/* switched to WGC: start it on the next tick */
+				if (capture->method == METHOD_WGC)
+					capture->reset_timeout =
+						RESET_INTERVAL_SEC;
+				// ASCENT_EDIT_END: WGC when DXGI refuses the monitor
 			}
 		}
 
