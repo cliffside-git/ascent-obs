@@ -1009,6 +1009,80 @@ void TestShellBand() {
             .size() == 1);
 }
 
+void TestBandCache() {
+  using follow_window::BandCandidates;
+  using follow_window::BandScan;
+  using follow_window::EventWindow;
+  using follow_window::NoteEventWindow;
+  using follow_window::PruneEventWindows;
+  const uint64_t kMaxAge = 1000 * kMs;
+  BandScan scan;
+  scan.valid = true;
+  scan.band = {0x50, 0x60, 0x30};
+  scan.started_gen = 4;
+  scan.started_ns = 100 * kMs;
+  std::vector<EventWindow> named;
+  std::vector<uint64_t> got;
+
+  printf("band cache: a fresh scan gives its band, without the game\n");
+  CHECK(BandCandidates(true, false, scan, named, 300 * kMs, kMaxAge, 0x30,
+                       &got));
+  CHECK(got.size() == 2 && got[0] == 0x50 && got[1] == 0x60);
+
+  printf("a window named by an event after the scan began is checked too; "
+         "one named before it is in the scan\n");
+  CHECK(NoteEventWindow(&named, 0x70, 5));
+  CHECK(NoteEventWindow(&named, 0x80, 3));
+  CHECK(NoteEventWindow(&named, 0x50, 6));
+  CHECK(BandCandidates(true, false, scan, named, 300 * kMs, kMaxAge, 0x30,
+                       &got));
+  CHECK(got.size() == 3 && got[2] == 0x70);
+  printf("the same window named again keeps one entry with the newer "
+         "generation\n");
+  CHECK(NoteEventWindow(&named, 0x80, 9));
+  CHECK(named.size() == 3 && named[1].gen == 9);
+  CHECK(BandCandidates(true, false, scan, named, 300 * kMs, kMaxAge, 0x30,
+                       &got));
+  CHECK(got.size() == 4 && got[3] == 0x80);
+
+  printf("a scan that began after generation 6 covers 0x70 and 0x50, not "
+         "0x80 (named at 9)\n");
+  PruneEventWindows(&named, 6);
+  CHECK(named.size() == 1 && named[0].hwnd == 0x80);
+  printf("the game named by an event is never a candidate\n");
+  CHECK(NoteEventWindow(&named, 0x30, 10));
+  CHECK(BandCandidates(true, false, scan, named, 300 * kMs, kMaxAge, 0x30,
+                       &got));
+  CHECK(std::find(got.begin(), got.end(), 0x30ull) == got.end());
+
+  printf("full scan instead: hooks not running, overflow, no scan, a scan "
+         "too old, a clock before the scan\n");
+  CHECK(!BandCandidates(false, false, scan, named, 300 * kMs, kMaxAge, 0x30,
+                        &got));
+  CHECK(got.empty());
+  CHECK(!BandCandidates(true, true, scan, named, 300 * kMs, kMaxAge, 0x30,
+                        &got));
+  BandScan none;
+  CHECK(!BandCandidates(true, false, none, named, 300 * kMs, kMaxAge, 0x30,
+                        &got));
+  CHECK(!BandCandidates(true, false, scan, named, 1101 * kMs, kMaxAge, 0x30,
+                        &got));
+  CHECK(BandCandidates(true, false, scan, named, 1100 * kMs, kMaxAge, 0x30,
+                       &got));
+  CHECK(!BandCandidates(true, false, scan, named, 99 * kMs, kMaxAge, 0x30,
+                        &got));
+
+  printf("past kMaxEventWindows named windows the note fails (overflow)\n");
+  std::vector<EventWindow> many;
+  bool all = true;
+  for (uint64_t i = 0; i < follow_window::kMaxEventWindows; i++) {
+    all = all && NoteEventWindow(&many, 0x1000 + i, i + 1);
+  }
+  CHECK(all);
+  CHECK(!NoteEventWindow(&many, 0x9999, 999));
+  CHECK(NoteEventWindow(&many, 0x1000, 999));
+}
+
 void TestSnapToMonitorEdges() {
   using follow_window::SnapToMonitorEdges;
   printf("shell-band regions reach the near monitor edges\n");
@@ -1421,6 +1495,7 @@ int main(int, char**) {
   TestResolveTarget();
   TestSourceEvent();
   TestShellBand();
+  TestBandCache();
   TestSnapToMonitorEdges();
   TestMaskGeometry();
   TestPlanMasks();

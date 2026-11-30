@@ -6,6 +6,7 @@
 // DPI context, so rects are physical pixels like the duplicated texture.
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -29,14 +30,31 @@ struct Probe {
   uint32_t enumerated = 0;  // top-level windows from FindWindowExW
   uint32_t shell_band = 0;  // of those, outside the list (shell bands)
   uint32_t walks = 0;       // walks of the normal list (1 + retries)
+  // s28-cheapguard: false when the shell bands came from the background
+  // scan's cache (BandCandidates), true for a full enumeration in the probe
+  bool full_scan = true;
+  uint32_t candidates = 0;  // cached shell-band windows checked
   uint64_t walk_ns = 0;   // cost of the occlusion walk
   uint64_t total_ns = 0;  // cost of the whole probe
 };
 
+// Background shell-band scans and the WinEvent hooks that keep them honest
+// (follow_window_win32.cpp).
+class BandWatcher;
+
 class Win32Facts {
 public:
-  // |monitor_handle|: sign-extended (settings::NormalizeHandle)
-  Win32Facts(uint64_t hwnd, int64_t monitor_handle);
+  // |monitor_handle|: sign-extended (settings::NormalizeHandle).
+  // |watch_bands|: start the background shell-band scans (the recorder);
+  // false keeps the full enumeration in every probe.
+  Win32Facts(uint64_t hwnd, int64_t monitor_handle, bool watch_bands = true);
+  ~Win32Facts();
+  Win32Facts(const Win32Facts&) = delete;
+  Win32Facts& operator=(const Win32Facts&) = delete;
+
+  // tests: wait until the background scan has run once (false on timeout
+  // or when there is no watcher)
+  bool WaitForBandScan(uint32_t timeout_ms);
 
   uint32_t game_pid() const { return game_pid_; }
   uint64_t target() const { return target_; }
@@ -54,6 +72,7 @@ private:
   uint64_t target_;
   uint32_t game_pid_;
   int64_t monitor_handle_;
+  std::unique_ptr<BandWatcher> watcher_;
 };
 
 }  // namespace follow_window

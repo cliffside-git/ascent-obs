@@ -67,6 +67,7 @@ struct Filter {
   uint32_t walked_max = 0;
   uint64_t enumerated_sum = 0;
   uint32_t shell_band_max = 0;
+  uint64_t full_scans = 0;  // probes that enumerated the shell bands themselves
   uint64_t game_frames = 0;
   uint64_t brb_frames = 0;
 
@@ -102,13 +103,15 @@ void LogCost(Filter* f) {
   blog(LOG_INFO,
        "follow-window: cost over %zu probes (2 per frame): z-order walk mean %llu us "
        "p50 %u us p99 %u us max %u us (windows walked mean %llu max %u; "
-       "top-level windows enumerated mean %llu, shell-band max %u); "
+       "top-level windows enumerated mean %llu, shell-band max %u; "
+       "full scans %llu, cached %llu); "
        "whole probe p50 %u us p99 %u us max %u us; frames game %llu brb %llu",
        n, (unsigned long long)(sum / n), Percentile(f->walk_us, 0.5),
        Percentile(f->walk_us, 0.99), max_walk,
        (unsigned long long)(f->walked_sum / n), f->walked_max,
        (unsigned long long)(f->enumerated_sum / n), f->shell_band_max,
-       Percentile(f->probe_us, 0.5), Percentile(f->probe_us, 0.99), max_probe,
+       (unsigned long long)f->full_scans,
+       (unsigned long long)(n - f->full_scans), Percentile(f->probe_us, 0.5), Percentile(f->probe_us, 0.99), max_probe,
        (unsigned long long)f->game_frames, (unsigned long long)f->brb_frames);
   f->walk_us.clear();
   f->probe_us.clear();
@@ -116,6 +119,7 @@ void LogCost(Filter* f) {
   f->walked_max = 0;
   f->enumerated_sum = 0;
   f->shell_band_max = 0;
+  f->full_scans = 0;
   f->game_frames = 0;
   f->brb_frames = 0;
 }
@@ -127,6 +131,9 @@ void CountCost(Filter* f, const Probe& p) {
   f->walked_max = std::max(f->walked_max, p.walked);
   f->enumerated_sum += p.enumerated;
   f->shell_band_max = std::max(f->shell_band_max, p.shell_band);
+  if (p.full_scan) {
+    f->full_scans++;
+  }
   if (f->walk_us.size() >= kCostWindow) {
     LogCost(f);
   }

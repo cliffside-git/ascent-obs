@@ -150,6 +150,90 @@ inline std::vector<uint64_t> ShellBandWindows(
 }
 
 // ---------------------------------------------------------------------------
+// Rule 2, cheaper (s28-cheapguard): the full top-level enumeration and list
+// walk that find shell-band windows cost about 1 ms a probe at 2 probes a
+// frame. A background thread now runs them a few times a second and the
+// per-frame read checks the cached band plus every top-level window a
+// WinEvent (shown, created, uncloaked, reordered, moved, foreground) named
+// since that scan began. The walk of the windows above the game stays per
+// frame. Anything the cache can't vouch for falls back to the full scan.
+
+// One background scan of the shell bands.
+struct BandScan {
+  bool valid = false;
+  std::vector<uint64_t> band;  // ShellBandWindows of that scan
+  uint64_t started_gen = 0;    // event generation when the scan began
+  uint64_t started_ns = 0;     // clock when the scan began
+};
+
+// A top-level window a WinEvent named, and the generation of that event.
+struct EventWindow {
+  uint64_t hwnd = 0;
+  uint64_t gen = 0;
+};
+
+// Cap on windows named since the last scan; past it the cache is not
+// trusted (full scan) until the next scan.
+const size_t kMaxEventWindows = 512;
+
+// Adds |hwnd| (named by the event of generation |gen|) to |named|, or moves
+// its generation up. False when the list is over kMaxEventWindows.
+inline bool NoteEventWindow(std::vector<EventWindow>* named, uint64_t hwnd,
+                            uint64_t gen) {
+  for (EventWindow& e : *named) {
+    if (e.hwnd == hwnd) {
+      e.gen = gen > e.gen ? gen : e.gen;
+      return true;
+    }
+  }
+  if (named->size() >= kMaxEventWindows) {
+    return false;
+  }
+  named->push_back(EventWindow{hwnd, gen});
+  return true;
+}
+
+// Drops the windows a scan that began after generation |scan_gen| already
+// saw: an event at or before the scan began is in it.
+inline void PruneEventWindows(std::vector<EventWindow>* named,
+                              uint64_t scan_gen) {
+  named->erase(std::remove_if(named->begin(), named->end(),
+                              [scan_gen](const EventWindow& e) {
+                                return e.gen <= scan_gen;
+                              }),
+               named->end());
+}
+
+// The windows the per-frame read checks as possibly in a shell band: the
+// scan's band, then every window named since it began, without |game| and
+// without repeats. False (do the full scan now) when the hooks aren't
+// running, the scan is missing or older than |max_age_ns|, or too many
+// windows were named since.
+inline bool BandCandidates(bool hooks_running, bool overflow,
+                           const BandScan& scan,
+                           const std::vector<EventWindow>& named,
+                           uint64_t now_ns, uint64_t max_age_ns,
+                           uint64_t game, std::vector<uint64_t>* out) {
+  out->clear();
+  if (!hooks_running || overflow || !scan.valid || now_ns < scan.started_ns ||
+      now_ns - scan.started_ns > max_age_ns) {
+    return false;
+  }
+  for (uint64_t w : scan.band) {
+    if (w != game) {
+      out->push_back(w);
+    }
+  }
+  for (const EventWindow& e : named) {
+    if (e.gen > scan.started_gen && e.hwnd != game &&
+        std::find(out->begin(), out->end(), e.hwnd) == out->end()) {
+      out->push_back(e.hwnd);
+    }
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 // Rule 2 refinement (SIDECAR.md section 5): mask the covered region instead
 // of blanking the whole frame, where that is provably leak-free. A region is
 // an occluder's DWM extended frame bounds grown by a margin that covers its
