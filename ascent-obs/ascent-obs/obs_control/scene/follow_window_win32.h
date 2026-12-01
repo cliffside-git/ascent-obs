@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "obs_control/scene/follow_window_guard.h"
@@ -19,8 +20,8 @@ namespace follow_window {
 struct Probe {
   Snapshot snap;
   bool adopted = false;  // switched to another window of the game's pid
-  // rule 1, for the log: the game's pid is in front (then nothing above the
-  // game is read at all: whatever lies over it shows)
+  // rule 1, for the log: the game's pid is in front, and whether any window
+  // is (Windows has none for a moment while focus moves)
   bool foreground_is_game = false;
   bool foreground_exists = false;
   // the window that made it tabbed out (snap.tabbed_out with a window)
@@ -30,6 +31,7 @@ struct Probe {
   bool cover_is_foreground = false;
   bool cover_topmost = false;
   bool cover_shell_band = false;
+  bool cover_switcher = false;  // IsTaskSwitcherUi
   // windows over the game that did not make it tabbed out (always-on-top or
   // shell-band overlays, toasts), up to the cover
   uint32_t overlays = 0;
@@ -83,10 +85,15 @@ public:
   uint64_t monitor_bits() const;
 
 private:
+  // the exe of |pid|, remembered (a CoreWindow over the game is asked for
+  // every probe while it is there)
+  std::string ExeOf(uint32_t pid);
+
   uint64_t target_;
   uint32_t game_pid_;
   int64_t monitor_handle_;
   std::unique_ptr<BandWatcher> watcher_;
+  std::vector<std::pair<uint32_t, std::string>> exes_;
 };
 
 }  // namespace follow_window

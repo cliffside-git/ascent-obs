@@ -475,6 +475,19 @@ uint64_t Win32Facts::monitor_bits() const {
   return (uint64_t)(uintptr_t)ToHmonitor(monitor_handle_);
 }
 
+std::string Win32Facts::ExeOf(uint32_t pid) {
+  for (const auto& e : exes_) {
+    if (e.first == pid) {
+      return e.second;
+    }
+  }
+  if (exes_.size() >= 32) {
+    exes_.clear();
+  }
+  exes_.emplace_back(pid, ExeName(pid));
+  return exes_.back().second;
+}
+
 Probe Win32Facts::Read(bool may_adopt) {
   uint64_t start = os_gettime_ns();
   DpiScope dpi;
@@ -536,17 +549,14 @@ Probe Win32Facts::Read(bool may_adopt) {
     HWND game = (HWND)(uintptr_t)target_;
     s.client = ClientRect(game);
 
-    // rule 1 (rec135): with the game in front, nothing above it matters
-    // (overlays and toasts show in the video), so nothing is read; with no
-    // window in front the player is between windows: tabbed out. Otherwise
-    // walk the windows above the game, nearest first, until one makes it
-    // tabbed out (IsDepartureCover). A walk that doesn't reach the top
-    // (limit, a window gone mid-walk, a failed read) is unknown, never
-    // "uncovered".
+    // rule 1 (rec135): walk the windows above the game, nearest first,
+    // until one makes it tabbed out: the task-switching UI always, and
+    // while the game is not in front a departure cover (IsDepartureCover).
+    // Overlays and toasts over a game in front show in the video. A walk
+    // that doesn't reach the top (limit, a window gone mid-walk, a failed
+    // read) is unknown, never "uncovered".
     FrontFacts front;
     front.foreground_is_game = p.foreground_is_game;
-    front.foreground_exists = p.foreground_exists;
-    const bool walk = !p.foreground_is_game && p.foreground_exists;
     const Rect area = OcclusionArea(s.client, s.margin, s.monitor);
     uint64_t walk_start = os_gettime_ns();
     // one window: false when the read failed (unknown) or the walk can stop
@@ -565,15 +575,21 @@ Probe Win32Facts::Read(bool may_adopt) {
       if (r != ReadResult::kFacts || !IsOccluder(game_pid_, area, f)) {
         return true;
       }
-      const bool is_foreground = hwnd == foreground;
-      if (!IsDepartureCover(f, is_foreground, shell_band)) {
+      const bool is_foreground = foreground != nullptr && hwnd == foreground;
+      std::string cls = ClassOf(hwnd);
+      const bool switcher = IsTaskSwitcherUi(
+          cls, cls == "Windows.UI.Core.CoreWindow" ? ExeOf(f.pid) : "");
+      const bool departure =
+          !p.foreground_is_game && IsDepartureCover(f, is_foreground, shell_band);
+      if (!switcher && !departure) {
         p.overlays++;
         return true;
       }
-      front.departure_cover = true;
+      (switcher ? front.switcher_cover : front.departure_cover) = true;
       s.covers.push_back(f.rect);
       p.cover_pid = f.pid;
-      p.cover_class = ClassOf(hwnd);
+      p.cover_class = std::move(cls);
+      p.cover_switcher = switcher;
       p.cover_rect = f.rect;
       p.cover_is_foreground = is_foreground;
       p.cover_topmost = f.topmost;
@@ -583,8 +599,8 @@ Probe Win32Facts::Read(bool may_adopt) {
 
     // the normal band: the windows above the game, nearest first
     SetLastError(ERROR_SUCCESS);
-    HWND above = walk ? GetWindow(game, GW_HWNDPREV) : nullptr;
-    bool stopped = !walk;
+    HWND above = GetWindow(game, GW_HWNDPREV);
+    bool stopped = false;
     while (above) {
       if (++p.walked > kWalkLimit) {
         s.complete = false;

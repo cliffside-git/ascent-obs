@@ -192,13 +192,12 @@ bool GameInFront() {
   return pid == GetCurrentProcessId();
 }
 
-// rule 1 against Windows: in front nothing above the game is read and it is
-// never tabbed out; behind, the cover |c| decides as IsDepartureCover says
+// rule 1 against Windows: in front a test window over the game never makes
+// it tabbed out; behind, the cover |c| decides as IsDepartureCover says
 void CheckRule1(const Pair& p, const Cover& c, bool cover_is_departure) {
   if (p.cached.foreground_is_game) {
-    printf("  the game is in front: nothing read above it\n");
+    printf("  the game is in front: a test window over it is an overlay\n");
     CHECK(!p.cached.snap.tabbed_out);
-    CHECK(p.cached.walked == 0);
     return;
   }
   if (cover_is_departure || GetForegroundWindow() == c.hwnd) {

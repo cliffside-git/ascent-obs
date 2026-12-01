@@ -987,27 +987,30 @@ void TestCoverGeometry() {
 void TestTabbedOut() {
   using follow_window::FrontFacts;
   using follow_window::IsDepartureCover;
+  using follow_window::IsTaskSwitcherUi;
   using follow_window::TabbedOut;
-  printf("rule 1: the game in front is never tabbed out, whatever covers it\n");
+  printf("rule 1: the game in front is not tabbed out by what covers it\n");
   FrontFacts f;
   f.foreground_is_game = true;
-  f.foreground_exists = true;
   CHECK(!TabbedOut(f));
-  f.departure_cover = true;  // cannot be read in front, but never counts
+  f.departure_cover = true;  // never looked for in front, never counts
   CHECK(!TabbedOut(f));
+  printf("rule 1: ... except by the alt-tab view (drawn a moment before "
+         "Windows moves the foreground to it)\n");
+  f.switcher_cover = true;
+  CHECK(TabbedOut(f));
 
-  printf("rule 1: another window in front on another monitor, nothing of the "
-         "player's over the game -> still the game (second monitor)\n");
+  printf("rule 1: another window in front on another monitor (or none for a "
+         "moment), nothing of the player's over the game -> still the game "
+         "(second monitor)\n");
   f = FrontFacts();
-  f.foreground_exists = true;
   CHECK(!TabbedOut(f));
   printf("rule 1: ... and a window over the game that means they left -> "
          "tabbed out (alt-tab, Start, a window dragged over it)\n");
   f.departure_cover = true;
   CHECK(TabbedOut(f));
-  printf("rule 1: no window in front at all (between two windows) -> "
-         "tabbed out\n");
   f = FrontFacts();
+  f.switcher_cover = true;
   CHECK(TabbedOut(f));
 
   printf("departure covers: the foreground window in any band; else only "
@@ -1023,13 +1026,31 @@ void TestTabbedOut() {
   CHECK(!IsDepartureCover(topmost, false, false)); // overlay (Discord, Epic Pen)
   CHECK(!IsDepartureCover(normal, false, true));   // a toast
   CHECK(!IsDepartureCover(topmost, false, true));
+
+  printf("the task-switching UI: alt-tab, Task View, taskbar previews, Start "
+         "and Search; not toasts, overlays or the taskbar\n");
+  CHECK(IsTaskSwitcherUi("XamlExplorerHostIslandWindow", ""));  // 11 alt-tab
+  CHECK(IsTaskSwitcherUi("MultitaskingViewFrame", ""));         // 10 alt-tab
+  CHECK(IsTaskSwitcherUi("TaskSwitcherWnd", ""));               // classic
+  CHECK(IsTaskSwitcherUi("TaskListThumbnailWnd", ""));
+  CHECK(IsTaskSwitcherUi("Windows.UI.Core.CoreWindow",
+                         "StartMenuExperienceHost.exe"));
+  CHECK(IsTaskSwitcherUi("Windows.UI.Core.CoreWindow", "searchhost.EXE"));
+  CHECK(IsTaskSwitcherUi("Windows.UI.Core.CoreWindow", "SearchApp.exe"));
+  CHECK(!IsTaskSwitcherUi("Windows.UI.Core.CoreWindow",
+                          "ShellExperienceHost.exe"));  // a toast
+  CHECK(!IsTaskSwitcherUi("Windows.UI.Core.CoreWindow", ""));
+  CHECK(!IsTaskSwitcherUi("Windows.UI.Core.CoreWindow", "SearchHost.exe.bak"));
+  CHECK(!IsTaskSwitcherUi("Shell_TrayWnd", "explorer.exe"));
+  CHECK(!IsTaskSwitcherUi("Chrome_WidgetWin_1", "Discord.exe"));
+  CHECK(!IsTaskSwitcherUi("HwndWrapper[epicpen;;1]", "EpicPen.exe"));
 }
 
 // Kyle's cases (2026-12-01) through the whole decision: what the reads
 // report for each, and what the video shows
 void TestKyleCases() {
   printf("game in front, a toast or overlay over it: the game, no box "
-         "(nothing above the game is read in front)\n");
+         "(overlays never make the reads tabbed out in front)\n");
   GuardInputs in = Good(10000 * kMs);
   SettleState s = Settled(in);
   in.now_ns += 16 * kMs;

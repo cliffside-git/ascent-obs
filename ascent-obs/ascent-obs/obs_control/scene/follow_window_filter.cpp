@@ -199,14 +199,17 @@ void OnTick(void* data, float seconds) {
 
 // What the decision log says about |d|: a key that changes when the line
 // would (the reason, whether the game is in front, the covering window's
-// pid and class), and the line itself when |line| is set (it may open the
-// covering process to name its exe).
+// pid and class). DecisionLine writes the line (it may open the covering
+// process to name its exe, so only when the key changed).
 std::string DecisionKey(const GuardDecision& d, const Probe& pre,
                         const Probe& now) {
   const Probe& cover = now.snap.tabbed_out ? now : pre;
   char key[384];
+  // whether the game is in front only tells game lines apart: a card says
+  // the same either way
   snprintf(key, sizeof(key), "%d|%d|%u|%s", (int)d.reason,
-           (int)(pre.foreground_is_game && now.foreground_is_game),
+           (int)(d.show_game && pre.foreground_is_game &&
+                 now.foreground_is_game),
            d.reason == Reason::kTabbedOut ? cover.cover_pid : 0u,
            d.reason == Reason::kTabbedOut ? cover.cover_class.c_str() : "");
   return key;
@@ -219,24 +222,22 @@ std::string DecisionLine(const GuardDecision& d, const Probe& pre,
     const bool in_front = pre.foreground_is_game && now.foreground_is_game;
     snprintf(line, sizeof(line), "follow-window: game (crop %d,%d %dx%d; %s)",
              d.crop.left, d.crop.top, d.crop.width(), d.crop.height(),
-             in_front ? "in front, anything over it shows"
+             in_front ? "in front, overlays over it show"
                       : "not in front, nothing of the player's over it");
   } else if (d.reason == Reason::kTabbedOut) {
     const Probe& cover = now.snap.tabbed_out ? now : pre;
-    if (cover.cover_pid == 0 && cover.cover_class.empty()) {
-      snprintf(line, sizeof(line),
-               "follow-window: tabbed out card (no window in front)");
-    } else {
+    {
       const Rect& r = cover.cover_rect;
       snprintf(line, sizeof(line),
                "follow-window: tabbed out card (covered by %s pid %u class %s "
-               "at %d,%d %dx%d, %u%% of the game; %s%s%s)",
+               "at %d,%d %dx%d, %u%% of the game; %s%s%s%s)",
                ExeName(cover.cover_pid).c_str(), cover.cover_pid,
                cover.cover_class.c_str(), r.left, r.top, r.width(),
                r.height(), CoveredPercent(r, cover.snap.client),
                cover.cover_is_foreground ? "in front" : "behind the front",
                cover.cover_topmost ? ", always on top" : "",
-               cover.cover_shell_band ? ", shell band" : "");
+               cover.cover_shell_band ? ", shell band" : "",
+               cover.cover_switcher ? ", task-switching UI" : "");
     }
   } else if (d.reason == Reason::kUnknown) {
     const Probe& unknown = !pre.snap.complete ? pre : now;

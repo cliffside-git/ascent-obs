@@ -123,16 +123,16 @@ inline int FirstOccluder(uint32_t game_pid, const Rect& game_client,
 // Rule 1 (rec135, Kyle 2026-12-01): "tabbed out" is decided by what covers
 // the game, not by keyboard focus alone.
 //
-// - The game in front: never tabbed out, whatever lies over it. Toasts and
-//   overlays (Discord, Epic Pen, Porofessor) simply show in the video; no
-//   box is drawn over them.
+// - The game in front: tabbed out only when Windows' task-switching UI
+//   covers it (IsTaskSwitcherUi). Toasts and overlays (Discord, Epic Pen,
+//   Porofessor) simply show in the video; no box is drawn over them.
 // - The game not in front: tabbed out when the foreground window covers the
 //   game (alt-tab to a window on the game's monitor, Start, the alt-tab
-//   view), when no window is in front at all (Windows between two windows),
-//   or when a normal-band window (neither always-on-top nor a shell band)
-//   covers it: one the player brought over the game and left there. A
-//   window on another monitor in front, with only overlays over the game,
-//   keeps the game recording (second monitor).
+//   view), when a normal-band window (neither always-on-top nor a shell band)
+//   covers it (one the player brought over the game and left there), or the
+//   task-switching UI does. A window on another monitor in front, with only
+//   overlays over the game, keeps the game recording (second monitor). So
+//   does the moment Windows has no window in front while focus moves.
 
 // |w| covers the game (IsOccluder) while the game is not in front: does it
 // mean the player left the game? The foreground window always does; else a
@@ -143,18 +143,49 @@ inline bool IsDepartureCover(const WindowFacts& w, bool is_foreground,
   return is_foreground || (!w.topmost && !shell_band);
 }
 
+inline bool EqualsNoCase(const std::string& a, const char* b) {
+  size_t i = 0;
+  for (; i < a.size() && b[i]; i++) {
+    char x = a[i] >= 'A' && a[i] <= 'Z' ? (char)(a[i] - 'A' + 'a') : a[i];
+    char y = b[i] >= 'A' && b[i] <= 'Z' ? (char)(b[i] - 'A' + 'a') : b[i];
+    if (x != y) {
+      return false;
+    }
+  }
+  return i == a.size() && b[i] == 0;
+}
+
+// Windows' own screens for leaving a window, which show other windows'
+// contents or the player's recent files: alt-tab and Task View
+// (XamlExplorerHostIslandWindow on Windows 11, MultitaskingViewFrame on
+// Windows 10, TaskSwitcherWnd for the classic alt-tab), the taskbar's window
+// previews, and Start and Search (a CoreWindow of their hosts). Over the
+// game they mean the player is leaving it, also in the moment before Windows
+// moves the foreground to them (rec135 live: the alt-tab view, thumbnails
+// and all, was drawn over a game still in front). |exe| is only needed for
+// a Windows.UI.Core.CoreWindow (toasts are CoreWindows too).
+inline bool IsTaskSwitcherUi(const std::string& cls, const std::string& exe) {
+  if (cls == "XamlExplorerHostIslandWindow" || cls == "MultitaskingViewFrame" ||
+      cls == "TaskSwitcherWnd" || cls == "TaskListThumbnailWnd") {
+    return true;
+  }
+  return cls == "Windows.UI.Core.CoreWindow" &&
+         (EqualsNoCase(exe, "StartMenuExperienceHost.exe") ||
+          EqualsNoCase(exe, "SearchHost.exe") ||
+          EqualsNoCase(exe, "SearchApp.exe"));
+}
+
 // What rule 1 reads about the front.
 struct FrontFacts {
   bool foreground_is_game = false;  // the foreground window is the game's pid
-  bool foreground_exists = false;   // GetForegroundWindow() returned a window
-  bool departure_cover = false;     // a window IsDepartureCover over the game
+  // a window IsDepartureCover over the game (looked for only when the game
+  // is not in front)
+  bool departure_cover = false;
+  bool switcher_cover = false;  // IsTaskSwitcherUi over the game
 };
 
 inline bool TabbedOut(const FrontFacts& f) {
-  if (f.foreground_is_game) {
-    return false;
-  }
-  return !f.foreground_exists || f.departure_cover;
+  return f.switcher_cover || (!f.foreground_is_game && f.departure_cover);
 }
 
 // Rule 2, shell bands (PROTOCOL 17:10): toasts, Start and Action Center are
