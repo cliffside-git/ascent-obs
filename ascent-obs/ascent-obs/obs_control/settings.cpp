@@ -222,6 +222,7 @@ settings::MonitorConfig settings::ParseMonitorConfig(
   c.method = ParseMonitorCaptureMethod(monitor_settings);
   c.brb_when_unfocused = ParseMonitorBrbWhenUnfocused(monitor_settings);
   c.follow_window = ParseMonitorFollowWindow(monitor_settings);
+  c.stretch = obs_data_get_bool(monitor_settings, "stretch");
   return c;
 }
 
@@ -243,6 +244,11 @@ settings::LaterStart settings::ReconcileLaterStart(
   return requested.follow_window == running.follow_window
              ? LaterStart::kKeep
              : LaterStart::kRetarget;
+}
+
+bool settings::StretchAfterLaterStart(const MonitorConfig& running,
+                                      const MonitorConfig& requested) {
+  return FollowWindowActive(requested) ? requested.stretch : running.stretch;
 }
 
 void settings::FillFollowWindowSourceEvent(obs_data_t* out, bool show_game,

@@ -27,6 +27,7 @@ const char kFilterId[] = "ascent_follow_window_filter";
 const char kSettingHwnd[] = "hwnd";
 const char kSettingMonitorHandle[] = "monitor_handle";
 const char kSettingDesktopFront[] = "desktop_front";
+const char kSettingStretch[] = "stretch";
 // at most one decision line per this long; a burst of changes (alt-tab
 // spam) is summed up in the next line, written once the gap has passed
 const uint64_t kLogGapNs = 1000000000ull;  // 1 s
@@ -38,6 +39,8 @@ struct Filter {
   const int64_t monitor_handle;  // sign-extended
   std::atomic<bool> desktop_front{true};
   std::atomic<bool> report_again{false};
+  // fill the canvas while the crop is the whole monitor (PlaceCrop)
+  std::atomic<bool> stretch{false};
 
   // command thread -> graphics thread: a later START's window, applied by
   // the tick callback at a frame boundary
@@ -78,11 +81,13 @@ struct Filter {
   uint64_t game_frames = 0;
   uint64_t brb_frames = 0;
 
-  Filter(obs_source_t* source, uint64_t hwnd, int64_t monitor, bool front)
+  Filter(obs_source_t* source, uint64_t hwnd, int64_t monitor, bool front,
+         bool fill)
       : self(source),
         monitor_handle(monitor),
         facts(new Win32Facts(hwnd, monitor)) {
     desktop_front.store(front);
+    stretch.store(fill);
   }
 };
 
@@ -352,10 +357,14 @@ void* Create(obs_data_t* settings, obs_source_t* source) {
   uint64_t hwnd = (uint64_t)obs_data_get_int(settings, kSettingHwnd);
   int64_t monitor = ::settings::ParseHandle(settings, kSettingMonitorHandle);
   bool front = obs_data_get_bool(settings, kSettingDesktopFront);
-  Filter* f = new Filter(source, hwnd, monitor, front);
-  blog(LOG_INFO, "follow-window: on (hwnd 0x%llx pid %u monitor 0x%llx)",
+  bool stretch = obs_data_get_bool(settings, kSettingStretch);
+  Filter* f = new Filter(source, hwnd, monitor, front, stretch);
+  blog(LOG_INFO,
+       "follow-window: on (hwnd 0x%llx pid %u monitor 0x%llx%s)",
        (unsigned long long)hwnd, f->facts->game_pid(),
-       (unsigned long long)monitor);
+       (unsigned long long)monitor,
+       stretch ? ", stretched to fill the canvas while it covers the monitor"
+               : "");
   obs_add_tick_callback(OnTick, f);
   return f;
 }
@@ -490,7 +499,8 @@ void Render(void* data, gs_effect_t* effect) {
 
   f->game_frames++;
   Notify(f, true, d.reason);
-  Placement p = FitInside(d.crop.width(), d.crop.height(), cx, cy);
+  Placement p = PlaceCrop(d.crop.width(), d.crop.height(), mw, mh, cx, cy,
+                          f->stretch.load());
   gs_effect_t* def = obs_get_base_effect(OBS_EFFECT_DEFAULT);
   gs_eparam_t* image = gs_effect_get_param_by_name(def, "image");
 
@@ -499,7 +509,7 @@ void Render(void* data, gs_effect_t* effect) {
   gs_effect_set_texture_srgb(image, client);
   gs_matrix_push();
   gs_matrix_translate3f(p.x, p.y, 0.0f);
-  gs_matrix_scale3f(p.scale, p.scale, 1.0f);
+  gs_matrix_scale3f(p.scale_x, p.scale_y, 1.0f);
   while (gs_effect_loop(def, "Draw")) {
     gs_draw_sprite(client, 0, 0, 0);
   }
@@ -531,12 +541,13 @@ Filter* FilterOf(obs_source_t* filter) {
 }  // namespace
 
 obs_source_t* CreateFilter(uint64_t hwnd, int64_t monitor_handle,
-                           bool desktop_front) {
+                           bool desktop_front, bool stretch) {
   RegisterOnce();
   obs_data_t* settings = obs_data_create();
   obs_data_set_int(settings, kSettingHwnd, (long long)hwnd);
   obs_data_set_int(settings, kSettingMonitorHandle, monitor_handle);
   obs_data_set_bool(settings, kSettingDesktopFront, desktop_front);
+  obs_data_set_bool(settings, kSettingStretch, stretch);
   obs_source_t* filter = obs_source_create_private(
       kFilterId, "ascent follow window", settings);
   obs_data_release(settings);
@@ -577,6 +588,14 @@ void SetDesktopFront(obs_source_t* filter, bool front) {
   Filter* f = FilterOf(filter);
   if (f) {
     f->desktop_front.store(front);
+  }
+}
+
+void SetStretch(obs_source_t* filter, bool stretch) {
+  Filter* f = FilterOf(filter);
+  if (f && f->stretch.exchange(stretch) != stretch) {
+    blog(LOG_INFO, "follow-window: START sets stretch to fill %s",
+         stretch ? "on" : "off");
   }
 }
 

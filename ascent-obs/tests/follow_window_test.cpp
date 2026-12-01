@@ -1291,14 +1291,62 @@ void TestFitInside() {
   using follow_window::FitInside;
   printf("crop placement: fit inside the canvas, centered\n");
   auto p = FitInside(1920, 1080, 1920, 1080);
-  CHECK(p.scale == 1.f && p.x == 0.f && p.y == 0.f);
+  CHECK(p.scale_x == 1.f && p.scale_y == 1.f && p.x == 0.f && p.y == 0.f);
   p = FitInside(1366, 768, 1920, 1080);  // same aspect within rounding
-  CHECK(p.scale > 1.40f && p.scale < 1.41f);
+  CHECK(p.scale_x > 1.40f && p.scale_x < 1.41f && p.scale_y == p.scale_x);
   p = FitInside(1024, 1024, 1920, 1080);  // square: pillarbox
-  CHECK(p.scale > 1.054f && p.scale < 1.055f && p.y == 0.f && p.x > 419.f &&
-        p.x < 421.f);
+  CHECK(p.scale_x > 1.054f && p.scale_x < 1.055f && p.scale_y == p.scale_x &&
+        p.y == 0.f && p.x > 419.f && p.x < 421.f);
   p = FitInside(1920, 600, 1920, 1080);  // wide: letterbox
-  CHECK(p.scale == 1.f && p.x == 0.f && p.y == 240.f);
+  CHECK(p.scale_x == 1.f && p.scale_y == 1.f && p.x == 0.f && p.y == 240.f);
+}
+
+// ticket 1293: stretched Valorant runs the monitor at 1280x960 and the panel
+// stretches it to 16:9. With "stretch" the whole-monitor crop fills the
+// canvas the way window capture (OBS_BOUNDS_STRETCH) did on desktop 1.0.5
+void TestStretchPlacement() {
+  using follow_window::PlaceCrop;
+  printf("stretched res: the whole 1280x960 monitor fills a 1920x1080 "
+         "canvas, no bars\n");
+  auto p = PlaceCrop(1280, 960, 1280, 960, 1920, 1080, true);
+  CHECK(p.x == 0.f && p.y == 0.f && p.scale_x == 1.5f && p.scale_y == 1.125f);
+  CHECK(1280.f * p.scale_x == 1920.f && 960.f * p.scale_y == 1080.f);
+  printf("without stretch the same crop is pillarboxed (240 px a side)\n");
+  p = PlaceCrop(1280, 960, 1280, 960, 1920, 1080, false);
+  CHECK(p.x == 240.f && p.y == 0.f && p.scale_x == 1.125f &&
+        p.scale_y == 1.125f);
+  printf("stretch, but the window doesn't cover the monitor: aspect kept\n");
+  p = PlaceCrop(800, 600, 1280, 960, 1920, 1080, true);
+  CHECK(p.scale_x == p.scale_y && p.scale_x == 1.8f && p.x == 240.f &&
+        p.y == 0.f);
+  printf("stretch at the panel's own 16:9 mode changes nothing\n");
+  p = PlaceCrop(1920, 1080, 1920, 1080, 1920, 1080, true);
+  CHECK(p.scale_x == 1.f && p.scale_y == 1.f && p.x == 0.f && p.y == 0.f);
+  p = PlaceCrop(2560, 1440, 2560, 1440, 1920, 1080, true);
+  CHECK(p.scale_x == 0.75f && p.scale_y == 0.75f && p.x == 0.f && p.y == 0.f);
+  printf("stretch with nothing to place: the identity\n");
+  p = PlaceCrop(0, 0, 1280, 960, 1920, 1080, true);
+  CHECK(p.scale_x == 1.f && p.scale_y == 1.f && p.x == 0.f && p.y == 0.f);
+}
+
+void TestStretchConfig() {
+  printf("\"stretch\" is read from the monitor payload, off when absent\n");
+  settings::MonitorConfig on = Config(
+      R"({"method":1,"brb_when_unfocused":true,"cursor":true,)"
+      R"("follow_window":1000,"stretch":true})");
+  CHECK(on.stretch && on.follow_window == 1000);
+  settings::MonitorConfig off = Config(
+      R"({"method":1,"brb_when_unfocused":true,"follow_window":1000})");
+  CHECK(!off.stretch);
+  CHECK(!settings::ParseMonitorConfig(nullptr).stretch);
+  printf("a later START that follows a window sets stretch; one that "
+         "doesn't keeps it\n");
+  const settings::MonitorConfig plain =
+      Config(R"({"method":1,"brb_when_unfocused":true,"cursor":true})");
+  CHECK(settings::StretchAfterLaterStart(off, on) == true);
+  CHECK(settings::StretchAfterLaterStart(on, off) == false);
+  CHECK(settings::StretchAfterLaterStart(on, plain) == true);
+  CHECK(settings::StretchAfterLaterStart(off, plain) == false);
 }
 }  // namespace
 
@@ -1327,6 +1375,8 @@ int main(int, char**) {
   TestKyleCases();
   TestRawMember();
   TestFitInside();
+  TestStretchPlacement();
+  TestStretchConfig();
 
   printf(failures ? "FAILED (%d)\n" : "ALL PASSED\n", failures);
   return failures ? 1 : 0;

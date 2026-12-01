@@ -711,14 +711,17 @@ inline GuardDecision Decide(const GuardInputs& in, SettleState& settle) {
   return d;
 }
 
-// Where the crop lands in the canvas: scaled to fit inside, centered, aspect
-// kept (what OBS_BOUNDS_SCALE_INNER does for the whole monitor today).
+// Where the crop lands in the canvas: its top-left corner and its scale on
+// each axis.
 struct Placement {
   float x = 0.f;
   float y = 0.f;
-  float scale = 1.f;
+  float scale_x = 1.f;
+  float scale_y = 1.f;
 };
 
+// scaled to fit inside, centered, aspect kept (what OBS_BOUNDS_SCALE_INNER
+// does for the whole monitor)
 inline Placement FitInside(int32_t src_w, int32_t src_h, uint32_t canvas_w,
                            uint32_t canvas_h) {
   Placement p;
@@ -727,9 +730,29 @@ inline Placement FitInside(int32_t src_w, int32_t src_h, uint32_t canvas_w,
   }
   float sx = (float)canvas_w / (float)src_w;
   float sy = (float)canvas_h / (float)src_h;
-  p.scale = sx < sy ? sx : sy;
-  p.x = ((float)canvas_w - (float)src_w * p.scale) / 2.f;
-  p.y = ((float)canvas_h - (float)src_h * p.scale) / 2.f;
+  p.scale_x = p.scale_y = sx < sy ? sx : sy;
+  p.x = ((float)canvas_w - (float)src_w * p.scale_x) / 2.f;
+  p.y = ((float)canvas_h - (float)src_h * p.scale_y) / 2.f;
+  return p;
+}
+
+// Ticket 1293: with |stretch| (the monitor payload's
+// "stretch", sent for a stretched-res mode such as 1280x960 on a 16:9 panel),
+// a crop that is the whole monitor fills the canvas, the way the panel
+// stretches that mode to fill the screen and window capture
+// (OBS_BOUNDS_STRETCH) recorded it. Any smaller crop keeps its aspect.
+inline Placement PlaceCrop(int32_t crop_w, int32_t crop_h, uint32_t monitor_w,
+                           uint32_t monitor_h, uint32_t canvas_w,
+                           uint32_t canvas_h, bool stretch) {
+  const bool whole_monitor = crop_w > 0 && crop_h > 0 &&
+                             (uint32_t)crop_w == monitor_w &&
+                             (uint32_t)crop_h == monitor_h;
+  if (!stretch || !whole_monitor) {
+    return FitInside(crop_w, crop_h, canvas_w, canvas_h);
+  }
+  Placement p;
+  p.scale_x = (float)canvas_w / (float)crop_w;
+  p.scale_y = (float)canvas_h / (float)crop_h;
   return p;
 }
 
