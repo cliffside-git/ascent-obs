@@ -178,7 +178,11 @@ const char* SourceId() {
     obs_source_info info = {};
     info.id = kSourceId;
     info.type = OBS_SOURCE_TYPE_INPUT;
-    info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CAP_DISABLED;
+    // CUSTOM_DRAW: the card runs its own effects; without it OBS would
+    // start the default effect around video_render and both of the card's
+    // effect loops would be refused (Codex)
+    info.output_flags =
+        OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_CAP_DISABLED;
     info.get_name = [](void*) -> const char* { return "Ascent tabbed out"; };
     info.create = [](obs_data_t*, obs_source_t*) -> void* {
       return new CardSource();
