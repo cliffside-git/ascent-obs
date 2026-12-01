@@ -1939,14 +1939,17 @@ void OBS::UpdateSourcesVisiblity(bool game_in_foreground,
   // monitor is the primary capture (no game source): use the raw focus state
   // and show BRB instead of the desktop while the game isn't in the foreground
   if (monitor_primary_brb) {
+    const bool follows = monitor_source_->follows_window();
     bool show_monitor =
       settings::MonitorPrimaryShowsMonitor(save_game_in_foreground,
-                                           is_minimized);
+                                           is_minimized, follows);
     blog(LOG_INFO,
-         "monitor primary: game foreground=%d minimized=%d -> showing %s",
+         "monitor primary: game foreground=%d minimized=%d -> showing %s%s",
          save_game_in_foreground, is_minimized,
-         show_monitor ? "monitor" : "brb");
-    // follow-window mode ORs the same state into its per-frame guard
+         show_monitor ? "monitor" : "brb",
+         follows ? " (follow-window: its guard decides)" : "");
+    // follow-window mode: the guard decides tabbed out from what covers the
+    // game (rec135), not from the desktop's focus state
     monitor_source_->SetDesktopFront(show_monitor);
     // hide before show, so no frame mixes the desktop into BRB
     if (show_monitor) {

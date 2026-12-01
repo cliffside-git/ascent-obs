@@ -193,6 +193,7 @@ ReadResult ReadFacts(HWND hwnd, const Rect& area, bool shell_band,
   f->minimized = IsIconic(hwnd) != FALSE;
   const LONG ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
   f->click_through = (ex_style & WS_EX_TRANSPARENT) != 0;
+  f->topmost = (ex_style & WS_EX_TOPMOST) != 0;
   if ((ex_style & WS_EX_LAYERED) != 0) {
     // fails for an UpdateLayeredWindow window: opacity unknown, it draws
     BYTE alpha = 255;
@@ -259,6 +260,30 @@ std::string ClassOf(HWND hwnd) {
 }
 
 }  // namespace
+
+std::string ExeName(uint32_t pid) {
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!process) {
+    return "?";
+  }
+  wchar_t path[MAX_PATH] = {0};
+  DWORD size = MAX_PATH;
+  const bool ok = QueryFullProcessImageNameW(process, 0, path, &size) != FALSE;
+  CloseHandle(process);
+  if (!ok) {
+    return "?";
+  }
+  const wchar_t* name = path;
+  for (const wchar_t* c = path; *c; c++) {
+    if (*c == L'\\' || *c == L'/') {
+      name = c + 1;
+    }
+  }
+  char utf8[MAX_PATH * 3] = {0};
+  int n = WideCharToMultiByte(CP_UTF8, 0, name, -1, utf8, (int)sizeof(utf8),
+                              nullptr, nullptr);
+  return n > 0 ? std::string(utf8) : std::string("?");
+}
 
 namespace {
 // the handle Windows gave 64-bit code: sign-extended from its 32 bits
@@ -479,9 +504,10 @@ Probe Win32Facts::Read(bool may_adopt) {
   s.target = target_;
   s.window_alive = !res.gone && res.target == target_;
 
-  // rule 1
-  s.foreground_is_game = foreground && game_pid_ != 0 &&
+  // rule 1: whether the game's pid is in front, and whether any window is
+  p.foreground_is_game = foreground && game_pid_ != 0 &&
                          foreground_pid == game_pid_;
+  p.foreground_exists = foreground != nullptr;
 
   // rule 3: the monitor
   MONITORINFO mi;
@@ -497,7 +523,7 @@ Probe Win32Facts::Read(bool may_adopt) {
     p.unknown_why = "monitor read failed";
     p.unknown_error = GetLastError();
   }
-  // rule 2 masking: the margin for this monitor's DPI. Unknown DPI is an
+  // rule 1: the cover margin for this monitor's DPI. Unknown DPI is an
   // unfinished read (BRB), like a failed monitor read
   s.margin = MarginPx(MonitorDpi(monitor));
   if (s.margin < 0 && s.complete) {
@@ -510,15 +536,21 @@ Probe Win32Facts::Read(bool may_adopt) {
     HWND game = (HWND)(uintptr_t)target_;
     s.client = ClientRect(game);
 
-    // rule 2: walk the windows above the game, nearest first, and collect
-    // every occluder (its DWM bounds are its mask). A walk that doesn't
-    // reach the top (limit, a window gone mid-walk, a failed read) is
-    // unknown, never "uncovered". Past kMaxMasks occluders the frame is
-    // full BRB whatever lies above, so the walk stops there.
-    const Rect area = OcclusionArea(s.client, s.margin);
+    // rule 1 (rec135): with the game in front, nothing above it matters
+    // (overlays and toasts show in the video), so nothing is read; with no
+    // window in front the player is between windows: tabbed out. Otherwise
+    // walk the windows above the game, nearest first, until one makes it
+    // tabbed out (IsDepartureCover). A walk that doesn't reach the top
+    // (limit, a window gone mid-walk, a failed read) is unknown, never
+    // "uncovered".
+    FrontFacts front;
+    front.foreground_is_game = p.foreground_is_game;
+    front.foreground_exists = p.foreground_exists;
+    const bool walk = !p.foreground_is_game && p.foreground_exists;
+    const Rect area = OcclusionArea(s.client, s.margin, s.monitor);
     uint64_t walk_start = os_gettime_ns();
     // one window: false when the read failed (unknown) or the walk can stop
-    // (past kMaxMasks occluders: full BRB whatever else is above)
+    // (a window made it tabbed out, whatever else is above)
     auto consider = [&](HWND hwnd, bool shell_band) {
       WindowFacts f;
       ReadResult r =
@@ -533,29 +565,26 @@ Probe Win32Facts::Read(bool may_adopt) {
       if (r != ReadResult::kFacts || !IsOccluder(game_pid_, area, f)) {
         return true;
       }
-      s.occluded = true;
-      s.occluders.push_back(f.rect);
-      if (!f.dwm_bounds) {
-        s.occluder_bounds_unknown = true;
+      const bool is_foreground = hwnd == foreground;
+      if (!IsDepartureCover(f, is_foreground, shell_band)) {
+        p.overlays++;
+        return true;
       }
-      const std::string cls = ClassOf(hwnd);
-      if (p.occluder_pid == 0) {
-        p.occluder_pid = f.pid;
-        p.occluder_class = cls;
-      }
-      char name[320];
-      snprintf(name, sizeof(name), "pid %u class %s at %d,%d %dx%d%s%s",
-               f.pid, cls.c_str(), f.rect.left, f.rect.top, f.rect.width(),
-               f.rect.height(), shell_band ? " (shell band)" : "",
-               f.dwm_bounds ? "" : " (no DWM bounds)");
-      p.occluders.push_back(name);
-      return s.occluders.size() <= kMaxMasks;
+      front.departure_cover = true;
+      s.covers.push_back(f.rect);
+      p.cover_pid = f.pid;
+      p.cover_class = ClassOf(hwnd);
+      p.cover_rect = f.rect;
+      p.cover_is_foreground = is_foreground;
+      p.cover_topmost = f.topmost;
+      p.cover_shell_band = shell_band;
+      return false;
     };
 
-    // rule 2, the normal band: the windows above the game, nearest first
+    // the normal band: the windows above the game, nearest first
     SetLastError(ERROR_SUCCESS);
-    HWND above = GetWindow(game, GW_HWNDPREV);
-    bool stopped = false;
+    HWND above = walk ? GetWindow(game, GW_HWNDPREV) : nullptr;
+    bool stopped = !walk;
     while (above) {
       if (++p.walked > kWalkLimit) {
         s.complete = false;
@@ -719,6 +748,7 @@ Probe Win32Facts::Read(bool may_adopt) {
         }
       }
     }
+    s.tabbed_out = TabbedOut(front);
     p.walk_ns = os_gettime_ns() - walk_start;
   }
 

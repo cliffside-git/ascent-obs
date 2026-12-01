@@ -19,10 +19,20 @@ namespace follow_window {
 struct Probe {
   Snapshot snap;
   bool adopted = false;  // switched to another window of the game's pid
-  uint32_t occluder_pid = 0;
-  std::string occluder_class;
-  // every occluder seen, for the log: "pid N class C at x,y wxh"
-  std::vector<std::string> occluders;
+  // rule 1, for the log: the game's pid is in front (then nothing above the
+  // game is read at all: whatever lies over it shows)
+  bool foreground_is_game = false;
+  bool foreground_exists = false;
+  // the window that made it tabbed out (snap.tabbed_out with a window)
+  uint32_t cover_pid = 0;
+  std::string cover_class;
+  Rect cover_rect;
+  bool cover_is_foreground = false;
+  bool cover_topmost = false;
+  bool cover_shell_band = false;
+  // windows over the game that did not make it tabbed out (always-on-top or
+  // shell-band overlays, toasts), up to the cover
+  uint32_t overlays = 0;
   const char* unknown_why = nullptr;  // set when !snap.complete
   uint32_t unknown_error = 0;         // GetLastError() for unknown_why
   uint32_t walked = 0;    // windows looked at above the game
@@ -41,6 +51,10 @@ struct Probe {
 // Background shell-band scans and the WinEvent hooks that keep them honest
 // (follow_window_win32.cpp).
 class BandWatcher;
+
+// the file name of |pid|'s image ("Discord.exe"), "?" when it can't be read;
+// for the log only (it opens the process)
+std::string ExeName(uint32_t pid);
 
 class Win32Facts {
 public:

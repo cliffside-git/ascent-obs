@@ -2,7 +2,9 @@
 // read that uses the background shell-band scan (Win32Facts with the
 // watcher) must see exactly what the full enumeration sees when another
 // program's window covers the game, moves off and back, when the game loses
-// the foreground (alt-tab) and when it is hidden. The covering window comes
+// the foreground (alt-tab) and when it is hidden. rec135: rule 1 against
+// real windows: an always-on-top window over the game is an overlay, a
+// normal-band one left over it is a departure cover. The covering window comes
 // from a second copy of this test (its own pid), since a window of the
 // game's own pid is never an occluder.
 // Built and run against a local OBS build by scripts/run_tests.ps1. It opens
@@ -75,18 +77,22 @@ void Pump(DWORD ms) {
   } while ((int)(end - GetTickCount()) > 0);
 }
 
-// the cover process: one topmost tool window at the given rect, for at most
-// 30 s or until closed
-int RunCover(int x, int y, int w, int h) {
+// the cover process: one tool window at the given rect, always on top
+// unless |normal|, for at most 30 s or until closed. A normal one is put at
+// the top of the normal band without taking the foreground: a window the
+// player left over the game
+int RunCover(int x, int y, int w, int h, bool normal) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   Register(kCoverClass);
-  HWND cover = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kCoverClass,
-                               L"cover", WS_POPUP | WS_VISIBLE, x, y, w, h,
-                               nullptr, nullptr, GetModuleHandleW(nullptr),
-                               nullptr);
+  HWND cover = CreateWindowExW(
+      WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | (normal ? 0 : WS_EX_TOPMOST),
+      kCoverClass, L"cover", WS_POPUP, x, y, w, h, nullptr, nullptr,
+      GetModuleHandleW(nullptr), nullptr);
   if (!cover) {
     return 2;
   }
+  SetWindowPos(cover, normal ? HWND_TOP : HWND_TOPMOST, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
   SetTimer(cover, 1, 30000, nullptr);
   MSG msg;
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -105,11 +111,12 @@ struct Cover {
   HWND hwnd = nullptr;
 };
 
-bool StartCover(int x, int y, int w, int h, Cover* c) {
+bool StartCover(int x, int y, int w, int h, Cover* c, bool normal = false) {
   wchar_t exe[MAX_PATH];
   GetModuleFileNameW(nullptr, exe, MAX_PATH);
   wchar_t cmd[MAX_PATH + 64];
-  swprintf_s(cmd, L"\"%s\" --cover %d %d %d %d", exe, x, y, w, h);
+  swprintf_s(cmd, L"\"%s\" --cover %d %d %d %d %d", exe, x, y, w, h,
+             normal ? 1 : 0);
   STARTUPINFOW si = {sizeof(si)};
   if (!CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, 0, nullptr,
                       nullptr, &si, &c->pi)) {
@@ -157,23 +164,54 @@ Pair ReadBoth(Win32Facts& cached, Win32Facts& full) {
   Pair p;
   p.cached = cached.Read(false);
   p.full = full.Read(false);
-  printf("  cached: complete %d alive %d fg %d occluded %d (full_scan %d, "
-         "candidates %u); full: complete %d alive %d fg %d occluded %d "
-         "(full_scan %d, enumerated %u)\n",
+  printf("  cached: complete %d alive %d in front %d tabbed out %d (cover pid "
+         "%u, overlays %u, walked %u, full_scan %d, candidates %u); full: "
+         "complete %d alive %d in front %d tabbed out %d (cover pid %u, "
+         "overlays %u, enumerated %u)\n",
          p.cached.snap.complete, p.cached.snap.window_alive,
-         p.cached.snap.foreground_is_game, p.cached.snap.occluded,
+         p.cached.foreground_is_game, p.cached.snap.tabbed_out,
+         p.cached.cover_pid, p.cached.overlays, p.cached.walked,
          p.cached.full_scan, p.cached.candidates, p.full.snap.complete,
-         p.full.snap.window_alive, p.full.snap.foreground_is_game,
-         p.full.snap.occluded, p.full.full_scan, p.full.enumerated);
+         p.full.snap.window_alive, p.full.foreground_is_game,
+         p.full.snap.tabbed_out, p.full.cover_pid, p.full.overlays,
+         p.full.enumerated);
   return p;
 }
 
 bool Same(const Pair& p) {
   return p.cached.snap.complete == p.full.snap.complete &&
          p.cached.snap.window_alive == p.full.snap.window_alive &&
-         p.cached.snap.foreground_is_game == p.full.snap.foreground_is_game &&
-         p.cached.snap.occluded == p.full.snap.occluded &&
-         p.cached.snap.occluders == p.full.snap.occluders;
+         p.cached.foreground_is_game == p.full.foreground_is_game &&
+         p.cached.snap.tabbed_out == p.full.snap.tabbed_out &&
+         p.cached.snap.covers == p.full.snap.covers;
+}
+
+bool GameInFront() {
+  DWORD pid = 0;
+  GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+  return pid == GetCurrentProcessId();
+}
+
+// rule 1 against Windows: in front nothing above the game is read and it is
+// never tabbed out; behind, the cover |c| decides as IsDepartureCover says
+void CheckRule1(const Pair& p, const Cover& c, bool cover_is_departure) {
+  if (p.cached.foreground_is_game) {
+    printf("  the game is in front: nothing read above it\n");
+    CHECK(!p.cached.snap.tabbed_out);
+    CHECK(p.cached.walked == 0);
+    return;
+  }
+  if (cover_is_departure || GetForegroundWindow() == c.hwnd) {
+    printf("  behind: the cover makes it tabbed out\n");
+    CHECK(p.cached.snap.tabbed_out);
+    return;
+  }
+  // an overlay cover: tabbed out only through whatever else is in front
+  printf("  behind: the overlay cover is %s\n",
+         p.cached.snap.tabbed_out && p.cached.cover_pid == c.pi.dwProcessId
+             ? "WRONGLY the cover"
+             : "not the cover");
+  CHECK(!(p.cached.snap.tabbed_out && p.cached.cover_pid == c.pi.dwProcessId));
 }
 
 void TestLive() {
@@ -198,27 +236,23 @@ void TestLive() {
   const int64_t monitor = (int64_t)(intptr_t)mon;
   Win32Facts cached((uint64_t)(uintptr_t)game, monitor, true);
   Win32Facts full((uint64_t)(uintptr_t)game, monitor, false);
+  printf("  the test game is %s\n",
+         GameInFront() ? "in front" : "behind (Windows refused the "
+                                      "foreground): checks follow what is");
 
-  printf("the background scan runs and the per-frame read uses it\n");
+  printf("the background scan runs\n");
   CHECK(cached.WaitForBandScan(3000));
   Pair p = ReadBoth(cached, full);
   CHECK(p.cached.snap.complete);
-  CHECK(!p.cached.full_scan);
-  CHECK(p.full.full_scan);
   CHECK(Same(p));
-  const bool clear_at_start = !p.full.snap.occluded;
-  if (!clear_at_start) {
-    printf("  note: something on this desktop already covers the test "
-           "window; the move checks only compare the two reads\n");
-  }
 
-  printf("occlusion: another program's window opens over the game\n");
+  printf("an always-on-top window of another program opens over the game "
+         "(an overlay)\n");
   Cover cover;
   CHECK(StartCover(gx + 100, gy + 80, 200, 120, &cover));
   p = ReadBoth(cached, full);
-  CHECK(p.cached.snap.occluded);
-  CHECK(!p.cached.full_scan);
   CHECK(Same(p));
+  CheckRule1(p, cover, false);
 
   printf("window moves: the cover moves off the game, then back\n");
   SetWindowPos(cover.hwnd, nullptr, gx + gw + 300, gy, 0, 0,
@@ -226,15 +260,12 @@ void TestLive() {
   Pump(50);
   p = ReadBoth(cached, full);
   CHECK(Same(p));
-  if (clear_at_start) {
-    CHECK(!p.cached.snap.occluded);
-  }
   SetWindowPos(cover.hwnd, nullptr, gx + 40, gy + 40, 0, 0,
                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
   Pump(50);
   p = ReadBoth(cached, full);
-  CHECK(p.cached.snap.occluded);
   CHECK(Same(p));
+  CheckRule1(p, cover, false);
   printf("the game moves under the cover and away again\n");
   SetWindowPos(game, nullptr, gx + gw + 600, gy, 0, 0,
                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -245,14 +276,11 @@ void TestLive() {
                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
   Pump(50);
   p = ReadBoth(cached, full);
-  CHECK(p.cached.snap.occluded);
   CHECK(Same(p));
 
   printf("alt-tab: the cover's program takes the foreground\n");
   // the foreground lock may refuse a background test; the check is that
   // both reads agree with what Windows says either way
-  SetWindowPos(cover.hwnd, nullptr, gx + gw + 300, gy, 0, 0,
-               SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
   INPUT alt[2] = {};
   alt[0].type = alt[1].type = INPUT_KEYBOARD;
   alt[0].ki.wVk = alt[1].ki.wVk = VK_MENU;
@@ -261,54 +289,61 @@ void TestLive() {
   SetForegroundWindow(cover.hwnd);
   SendInput(1, &alt[1], sizeof(INPUT));
   Pump(100);
-  DWORD fg_pid = 0;
-  GetWindowThreadProcessId(GetForegroundWindow(), &fg_pid);
-  const bool fg_is_us = fg_pid == GetCurrentProcessId();
-  printf("  foreground is %s\n", fg_is_us ? "still the game" : "another program");
+  const bool fg_is_us = GameInFront();
+  printf("  foreground is %s\n",
+         fg_is_us ? "still the game" : "another program");
   p = ReadBoth(cached, full);
-  CHECK(p.cached.snap.foreground_is_game == fg_is_us);
+  CHECK(p.cached.foreground_is_game == fg_is_us);
   CHECK(Same(p));
+  CheckRule1(p, cover, false);
 
   printf("the game is hidden (minimized to nothing): not drawable\n");
   ShowWindow(game, SW_HIDE);
   Pump(50);
   p = ReadBoth(cached, full);
   CHECK(Same(p));
+  CHECK(!p.cached.snap.window_alive);
   ShowWindow(game, SW_SHOWNOACTIVATE);
   Pump(50);
 
-  printf("a cover that closes: the read clears\n");
+  printf("a cover that closes: both reads agree\n");
   StopCover(&cover);
   Pump(50);
   p = ReadBoth(cached, full);
   CHECK(Same(p));
-  if (clear_at_start) {
-    CHECK(!p.cached.snap.occluded);
-  }
 
-  printf("a second cover opened after the scan: caught on the next read\n");
-  Cover again;
-  CHECK(StartCover(gx + 10, gy + 10, 100, 100, &again));
-  p = ReadBoth(cached, full);
-  CHECK(p.cached.snap.occluded);
-  CHECK(Same(p));
-  StopCover(&again);
-
-  printf("always on top: a topmost window from another program over a "
-         "normal (not topmost) game\n");
+  printf("a window the player left over a normal (not topmost) game: a "
+         "departure cover whenever the game is not in front\n");
   SetWindowPos(game, HWND_NOTOPMOST, 0, 0, 0, 0,
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   Pump(50);
+  Cover left;
+  CHECK(StartCover(gx + 60, gy + 60, 150, 100, &left, true));
+  CHECK((GetWindowLongW(left.hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
+  Pump(50);
+  p = ReadBoth(cached, full);
+  CHECK(Same(p));
+  CheckRule1(p, left, true);
+  if (!p.cached.foreground_is_game) {
+    CHECK(p.cached.cover_pid == left.pi.dwProcessId);
+    CHECK(!p.cached.cover_topmost && !p.cached.cover_shell_band);
+  }
+  StopCover(&left);
+
+  printf("always on top: a topmost window from another program over a "
+         "normal (not topmost) game\n");
   Cover top;
   CHECK(StartCover(gx + 60, gy + 60, 150, 100, &top));
   CHECK((GetWindowLongW(top.hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
   p = ReadBoth(cached, full);
-  CHECK(p.cached.snap.occluded);
-  CHECK(!p.cached.full_scan);
   CHECK(Same(p));
-  printf("  the per-probe enumeration stopped at the game: %u of %u windows\n",
-         p.cached.enumerated, p.full.enumerated);
-  CHECK(p.cached.enumerated > 0 && p.cached.enumerated < p.full.enumerated);
+  CheckRule1(p, top, false);
+  if (!p.cached.foreground_is_game && p.cached.snap.complete) {
+    printf("  the per-probe enumeration stopped at the game: %u of %u "
+           "windows\n",
+           p.cached.enumerated, p.full.enumerated);
+    CHECK(!p.cached.full_scan);
+  }
   StopCover(&top);
 
   DestroyWindow(game);
@@ -320,7 +355,7 @@ void TestLive() {
 int main(int argc, char** argv) {
   if (argc >= 6 && strcmp(argv[1], "--cover") == 0) {
     return RunCover(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]),
-                    atoi(argv[5]));
+                    atoi(argv[5]), argc >= 7 && atoi(argv[6]) != 0);
   }
   TestLive();
   printf(failures ? "FAILED (%d)\n" : "ALL PASSED\n", failures);
