@@ -54,7 +54,7 @@ uint64_t DuplicatorBits(int64_t handle) {
 }
 
 uint64_t FilterBits(int64_t handle) {
-  obs_source_t* filter = follow_window::CreateFilter(0, handle, true);
+  obs_source_t* filter = follow_window::CreateFilter(0, handle, true, false);
   uint64_t bits = follow_window::MonitorBits(filter);
   obs_source_release(filter);
   return bits;

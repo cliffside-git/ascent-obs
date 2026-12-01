@@ -120,6 +120,10 @@ settings::LaterStart MonitorSource::OnLaterStart(OBSData& data) {
   settings::MonitorConfig requested = settings::ParseMonitorConfig(data);
   settings::LaterStart action =
       settings::ReconcileLaterStart(config_, follows_window(), requested);
+  if (action != settings::LaterStart::kRebuildGuarded) {
+    config_.stretch = settings::StretchAfterLaterStart(config_, requested);
+    ::follow_window::SetStretch(follow_filter_, config_.stretch);
+  }
   switch (action) {
     case settings::LaterStart::kRetarget:
       blog(LOG_INFO,
@@ -199,7 +203,8 @@ bool MonitorSource::CreateMonitorsSource(obs_scene_t* scene,
     obs_source_t* filter =
         source ? ::follow_window::CreateFilter(config_.follow_window,
                                                monitor_handle_,
-                                               desktop_front_)
+                                               desktop_front_,
+                                               config_.stretch)
                : nullptr;
     if (filter) {
       ::follow_window::SetEventSink(filter, follow_event_sink_);

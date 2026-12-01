@@ -106,8 +106,11 @@ void DrawFill(uint32_t cx, uint32_t cy) {
 
 }  // namespace
 
-void Card::Draw(uint32_t cx, uint32_t cy) {
+void Card::Draw(uint32_t cx, uint32_t cy, bool with_text) {
   DrawFill(cx, cy);
+  if (!with_text) {
+    return;  // the text texture stays cached for the next labelled frame
+  }
   if (for_cy_ != cy) {
     Release();
     for_cy_ = cy;

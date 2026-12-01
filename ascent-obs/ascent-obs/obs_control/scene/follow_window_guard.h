@@ -491,6 +491,11 @@ struct Snapshot {
   int32_t margin = 0;               // rule 1 margin, px (-1 unknown)
   Rect client;                      // the target's client rect, screen px
   Rect monitor;                     // the recorded monitor, screen px
+  // the followed window still exists but is minimized (the player left it;
+  // an exclusive-fullscreen game minimizes on alt-tab). It only picks what
+  // the card says (cardlabel), so it is not compared: whether and when the
+  // game shows is exactly as before
+  bool target_minimized = false;
 
   bool operator==(const Snapshot& o) const {
     return complete == o.complete && target == o.target &&
@@ -594,7 +599,29 @@ struct GuardDecision {
   bool show_game = false;
   Rect crop;  // monitor-relative physical px, valid when show_game
   Reason reason = Reason::kSettling;
+  // the card is up because the player left the game (cardlabel): tabbed
+  // out, the desktop says the game isn't in front, or the game is minimized.
+  // Only then does the card say "Tabbed out"; for every other reason
+  // (capture mismatch, stale frame, settling, ...) it is blank, since the
+  // player may well be in the game
+  bool player_away = false;
 };
+
+// What one frame of the follow-window source shows (cardlabel).
+enum class Shown {
+  kGame,
+  kTabbedOutCard,  // the dark card with "Tabbed out"
+  kBlankCard,      // the same card without text
+};
+
+// |game_drawn|: the game's pixels could be drawn for a game decision (the
+// texture held the crop); a game decision that could not be is a blank card
+inline Shown ShownFor(const GuardDecision& d, bool game_drawn) {
+  if (d.show_game) {
+    return game_drawn ? Shown::kGame : Shown::kBlankCard;
+  }
+  return d.player_away ? Shown::kTabbedOutCard : Shown::kBlankCard;
+}
 
 // rule 5: the card for this long after any input changes
 const uint64_t kSettleNs = 100000000ull;  // 100 ms
@@ -686,10 +713,16 @@ inline GuardDecision Decide(const GuardInputs& in, SettleState& settle) {
     d.reason = Reason::kUnknown;
   } else if (!pre.window_alive || !now.window_alive) {
     d.reason = Reason::kWindowGone;
+    // away only when every read that lost the window saw it minimized, not
+    // destroyed or hidden (a game closing or loading isn't tabbed out)
+    d.player_away = (pre.window_alive || pre.target_minimized) &&
+                    (now.window_alive || now.target_minimized);
   } else if (!in.desktop_front) {
     d.reason = Reason::kDesktopUnfocused;
+    d.player_away = true;
   } else if (pre.tabbed_out || now.tabbed_out) {
     d.reason = Reason::kTabbedOut;
+    d.player_away = true;
   } else if (!on_monitor) {
     d.reason = Reason::kOffMonitor;
   } else if (pre != now) {
@@ -711,14 +744,17 @@ inline GuardDecision Decide(const GuardInputs& in, SettleState& settle) {
   return d;
 }
 
-// Where the crop lands in the canvas: scaled to fit inside, centered, aspect
-// kept (what OBS_BOUNDS_SCALE_INNER does for the whole monitor today).
+// Where the crop lands in the canvas: its top-left corner and its scale on
+// each axis.
 struct Placement {
   float x = 0.f;
   float y = 0.f;
-  float scale = 1.f;
+  float scale_x = 1.f;
+  float scale_y = 1.f;
 };
 
+// scaled to fit inside, centered, aspect kept (what OBS_BOUNDS_SCALE_INNER
+// does for the whole monitor)
 inline Placement FitInside(int32_t src_w, int32_t src_h, uint32_t canvas_w,
                            uint32_t canvas_h) {
   Placement p;
@@ -727,9 +763,29 @@ inline Placement FitInside(int32_t src_w, int32_t src_h, uint32_t canvas_w,
   }
   float sx = (float)canvas_w / (float)src_w;
   float sy = (float)canvas_h / (float)src_h;
-  p.scale = sx < sy ? sx : sy;
-  p.x = ((float)canvas_w - (float)src_w * p.scale) / 2.f;
-  p.y = ((float)canvas_h - (float)src_h * p.scale) / 2.f;
+  p.scale_x = p.scale_y = sx < sy ? sx : sy;
+  p.x = ((float)canvas_w - (float)src_w * p.scale_x) / 2.f;
+  p.y = ((float)canvas_h - (float)src_h * p.scale_y) / 2.f;
+  return p;
+}
+
+// Ticket 1293: with |stretch| (the monitor payload's
+// "stretch", sent for a stretched-res mode such as 1280x960 on a 16:9 panel),
+// a crop that is the whole monitor fills the canvas, the way the panel
+// stretches that mode to fill the screen and window capture
+// (OBS_BOUNDS_STRETCH) recorded it. Any smaller crop keeps its aspect.
+inline Placement PlaceCrop(int32_t crop_w, int32_t crop_h, uint32_t monitor_w,
+                           uint32_t monitor_h, uint32_t canvas_w,
+                           uint32_t canvas_h, bool stretch) {
+  const bool whole_monitor = crop_w > 0 && crop_h > 0 &&
+                             (uint32_t)crop_w == monitor_w &&
+                             (uint32_t)crop_h == monitor_h;
+  if (!stretch || !whole_monitor) {
+    return FitInside(crop_w, crop_h, canvas_w, canvas_h);
+  }
+  Placement p;
+  p.scale_x = (float)canvas_w / (float)crop_w;
+  p.scale_y = (float)canvas_h / (float)crop_h;
   return p;
 }
 

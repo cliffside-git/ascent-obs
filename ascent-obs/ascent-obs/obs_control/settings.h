@@ -120,6 +120,9 @@ struct MonitorConfig {
   int method = 0;
   bool brb_when_unfocused = false;
   uint64_t follow_window = 0;
+  // follow-window: fill the canvas while the game covers the whole monitor
+  // (stretched res, ticket 1293); absent means fit inside, aspect kept
+  bool stretch = false;
 };
 
 // cursor, method, brb_when_unfocused and follow_window of a monitor payload
@@ -140,6 +143,12 @@ enum class LaterStart {
 // keeps following the window it follows now.
 LaterStart ReconcileLaterStart(const MonitorConfig& running, bool guarded,
                                const MonitorConfig& requested);
+
+// the stretch a source runs with after a later START: the request's when it
+// follows a window (the same START that keeps or retargets the guard), else
+// the running one
+bool StretchAfterLaterStart(const MonitorConfig& running,
+                            const MonitorConfig& requested);
 
 // EVT_DISPLAY_SOURCE_CHANGED payload for a follow-window reason change:
 // {"source": "monitor"|"brb", "reason": <key>, "follow": true}. The scene's

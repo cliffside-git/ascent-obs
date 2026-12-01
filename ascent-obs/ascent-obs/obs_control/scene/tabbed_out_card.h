@@ -2,7 +2,11 @@
 #define ASCENTOBS_OBS_CONTROL_SCENE_TABBED_OUT_CARD_H_
 
 // The "Tabbed out" card: a dark fill with "Tabbed out" centered, shown
-// instead of the game while the player is away from it (rec135). The text is
+// instead of the game while the player is away from it (rec135). When the
+// game is hidden for another reason the same fill is drawn without text
+// (cardlabel), so the video never claims a tab-out that didn't happen. The
+// scene BRB always has the text: it is only up while the desktop says the
+// player is not in the game. The text is
 // drawn with GDI into a texture at run time, so no image file has to ship
 // with the recorder (be-right-back.png never did: every BRB logged
 // "[image_source: 'BRB'] failed to load texture" and showed plain black).
@@ -25,8 +29,10 @@ public:
   Card(const Card&) = delete;
   Card& operator=(const Card&) = delete;
 
-  // the card over |cx| x |cy| at the current matrix
-  void Draw(uint32_t cx, uint32_t cy);
+  // the card over |cx| x |cy| at the current matrix; |with_text| false
+  // draws the same dark fill without "Tabbed out" (cardlabel: the guard
+  // hides the game for a reason other than the player leaving it)
+  void Draw(uint32_t cx, uint32_t cy, bool with_text = true);
   // frees the texture; inside obs_enter_graphics, before destruction
   void Release();
 

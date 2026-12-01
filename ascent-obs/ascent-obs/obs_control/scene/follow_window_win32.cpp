@@ -516,6 +516,9 @@ Probe Win32Facts::Read(bool may_adopt) {
   }
   s.target = target_;
   s.window_alive = !res.gone && res.target == target_;
+  // the card's text only (cardlabel): the window we lost is there, minimized
+  s.target_minimized =
+      !s.window_alive && tf.target_alive && IsIconic(current) != FALSE;
 
   // rule 1: whether the game's pid is in front, and whether any window is
   p.foreground_is_game = foreground && game_pid_ != 0 &&

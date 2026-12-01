@@ -1097,6 +1097,185 @@ void TestKyleCases() {
         "not_foreground");
 }
 
+// ---------------------------------------------------------------------------
+// cardlabel: the card says "Tabbed out" only when the player left the game
+
+using follow_window::Shown;
+using follow_window::ShownFor;
+
+Shown ShownOf(const GuardDecision& d) {
+  return ShownFor(d, true);
+}
+
+void Minimize(Snapshot& x) {
+  x.window_alive = false;
+  x.target_minimized = true;
+}
+
+void TestCardLabel() {
+  printf("cardlabel: in the game -> the game, no card\n");
+  GuardInputs in = Good(10000 * kMs);
+  SettleState s = Settled(in);
+  in.now_ns += 16 * kMs;
+  GuardDecision d = Run(in, s);
+  CHECK(d.reason == Reason::kGame && ShownOf(d) == Shown::kGame);
+  printf("cardlabel: a game decision whose pixels could not be drawn -> blank "
+         "card\n");
+  CHECK(ShownFor(d, false) == Shown::kBlankCard);
+
+  printf("cardlabel: tabbed out -> \"Tabbed out\"\n");
+  d = Broken([](GuardInputs& x) { Both(x, TabOut); });
+  CHECK(d.reason == Reason::kTabbedOut && ShownOf(d) == Shown::kTabbedOutCard);
+  d = Broken([](GuardInputs& x) { TabOut(x.render); });  // seen at render
+  CHECK(d.reason == Reason::kTabbedOut && ShownOf(d) == Shown::kTabbedOutCard);
+
+  printf("cardlabel: the desktop says unfocused -> \"Tabbed out\"\n");
+  d = Broken([](GuardInputs& x) { x.desktop_front = false; });
+  CHECK(d.reason == Reason::kDesktopUnfocused &&
+        ShownOf(d) == Shown::kTabbedOutCard);
+
+  printf("cardlabel: the game minimized (window gone, still there) -> "
+         "\"Tabbed out\"\n");
+  d = Broken([](GuardInputs& x) { Both(x, Minimize); });
+  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kTabbedOutCard);
+  d = Broken([](GuardInputs& x) { Minimize(x.render); });  // minimized at render
+  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kTabbedOutCard);
+
+  printf("cardlabel: window destroyed or hidden -> blank card\n");
+  d = Broken([](GuardInputs& x) {
+    Both(x, [](Snapshot& y) { y.window_alive = false; });
+  });
+  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kBlankCard);
+  printf("cardlabel: one read minimized, the other destroyed -> blank card\n");
+  d = Broken([](GuardInputs& x) {
+    Minimize(x.pre);
+    x.render.window_alive = false;
+  });
+  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kBlankCard);
+
+  printf("cardlabel: unknown read -> blank card\n");
+  d = Broken([](GuardInputs& x) { x.pre.complete = false; });
+  CHECK(d.reason == Reason::kUnknown && ShownOf(d) == Shown::kBlankCard);
+
+  printf("cardlabel: off the monitor -> blank card\n");
+  d = Broken([](GuardInputs& x) {
+    Both(x, [](Snapshot& y) { y.client = R(-10, 100, 1356, 868); });
+  });
+  CHECK(d.reason == Reason::kOffMonitor && ShownOf(d) == Shown::kBlankCard);
+
+  printf("cardlabel: changed since acquire -> blank card\n");
+  d = Broken([](GuardInputs& x) { x.render.client = R(110, 111, 1476, 879); });
+  CHECK(d.reason == Reason::kChangedSinceAcquire &&
+        ShownOf(d) == Shown::kBlankCard);
+
+  printf("cardlabel: capture mismatch (no image, wrong size) -> blank card\n");
+  d = Broken([](GuardInputs& x) { x.frame.valid = false; });
+  CHECK(d.reason == Reason::kCaptureMismatch && ShownOf(d) == Shown::kBlankCard);
+  d = Broken([](GuardInputs& x) { x.frame.area = R(0, 0, 1280, 720); });
+  CHECK(d.reason == Reason::kCaptureMismatch && ShownOf(d) == Shown::kBlankCard);
+
+  printf("cardlabel: settling -> blank card\n");
+  GuardInputs st = Good(10000 * kMs);
+  SettleState sst = Settled(st);
+  st.now_ns += 16 * kMs;
+  Both(st, [](Snapshot& x) { x.client = R(200, 111, 1566, 879); });  // moved
+  d = Run(st, sst);
+  CHECK(d.reason == Reason::kSettling && ShownOf(d) == Shown::kBlankCard);
+
+  printf("cardlabel: no new desktop image (stale frame, the AMD access-lost "
+         "case) -> blank card\n");
+  live_frames = false;
+  GuardInputs sf = Good(5000 * kMs);
+  sf.frame.present_ns = 0;
+  SettleState ssf;
+  d = StepTo(sf, ssf, 5300 * kMs);
+  CHECK(d.reason == Reason::kStaleFrame && ShownOf(d) == Shown::kBlankCard);
+  live_frames = true;
+
+  printf("cardlabel: minimized only picks the text: it changes no decision "
+         "and restarts no settle\n");
+  GuardInputs m = Good(10000 * kMs);
+  SettleState sm = Settled(m);
+  m.now_ns += 16 * kMs;
+  Both(m, [](Snapshot& x) { x.target_minimized = true; });
+  d = Run(m, sm);
+  CHECK(d.show_game && d.reason == Reason::kGame);
+}
+
+// The AMD case: the capture keeps failing while the player is in the game,
+// then they tab out and back. Every frame is a card (never the game), and the
+// text follows the reason on the very frame it changes.
+void TestCardLabelSwap() {
+  printf("cardlabel: in the game with a broken capture -> blank card\n");
+  GuardInputs in = Good(10000 * kMs);
+  SettleState s = Settled(in);
+  in.frame.valid = false;  // DXGI lost access: no image
+  bool ok = true;
+  bool any_game = false;
+  for (int i = 0; i < 30; i++) {
+    in.now_ns += 16 * kMs;
+    GuardDecision d = Run(in, s);
+    any_game |= d.show_game;
+    ok &= d.reason == Reason::kCaptureMismatch &&
+          ShownOf(d) == Shown::kBlankCard;
+  }
+  CHECK(ok);
+
+  printf("cardlabel: tab out with the capture still broken -> \"Tabbed out\" "
+         "from the first frame\n");
+  Both(in, TabOut);
+  ok = true;
+  for (int i = 0; i < 30; i++) {
+    in.now_ns += 16 * kMs;
+    GuardDecision d = Run(in, s);
+    any_game |= d.show_game;
+    ok &= d.reason == Reason::kTabbedOut &&
+          ShownOf(d) == Shown::kTabbedOutCard;
+  }
+  CHECK(ok);
+
+  printf("cardlabel: back in the game, capture still broken -> blank card "
+         "from the first frame\n");
+  Both(in, TabIn);
+  ok = true;
+  for (int i = 0; i < 30; i++) {
+    in.now_ns += 16 * kMs;
+    GuardDecision d = Run(in, s);
+    any_game |= d.show_game;
+    ok &= d.reason == Reason::kCaptureMismatch &&
+          ShownOf(d) == Shown::kBlankCard;
+  }
+  CHECK(ok);
+
+  printf("cardlabel: out again -> \"Tabbed out\" at once; no frame of game "
+         "in the whole sequence\n");
+  Both(in, TabOut);
+  in.now_ns += 16 * kMs;
+  GuardDecision d = Run(in, s);
+  any_game |= d.show_game;
+  CHECK(ShownOf(d) == Shown::kTabbedOutCard);
+  CHECK(!any_game);
+
+  printf("cardlabel: the capture recovers while out, then back in -> blank "
+         "card while it settles (400 ms), then the game\n");
+  in.frame.valid = true;
+  for (int i = 0; i < 10; i++) {
+    in.now_ns += 16 * kMs;
+    d = Run(in, s);
+    any_game |= d.show_game;
+  }
+  CHECK(!any_game && ShownOf(d) == Shown::kTabbedOutCard);
+  Both(in, TabIn);
+  in.now_ns += 16 * kMs;
+  const uint64_t back = in.now_ns;
+  d = Run(in, s);
+  CHECK(d.reason == Reason::kSettling && ShownOf(d) == Shown::kBlankCard);
+  d = StepTo(in, s, back + 399 * kMs);
+  CHECK(!d.show_game && ShownOf(d) == Shown::kBlankCard);
+  d = StepTo(in, s, back + 400 * kMs);
+  CHECK(ShownOf(d) == Shown::kGame);
+}
+
 void TestShellBand() {
   using follow_window::ShellBandWindows;
   printf("shell bands: top-level windows outside the z-order list count as "
@@ -1291,14 +1470,62 @@ void TestFitInside() {
   using follow_window::FitInside;
   printf("crop placement: fit inside the canvas, centered\n");
   auto p = FitInside(1920, 1080, 1920, 1080);
-  CHECK(p.scale == 1.f && p.x == 0.f && p.y == 0.f);
+  CHECK(p.scale_x == 1.f && p.scale_y == 1.f && p.x == 0.f && p.y == 0.f);
   p = FitInside(1366, 768, 1920, 1080);  // same aspect within rounding
-  CHECK(p.scale > 1.40f && p.scale < 1.41f);
+  CHECK(p.scale_x > 1.40f && p.scale_x < 1.41f && p.scale_y == p.scale_x);
   p = FitInside(1024, 1024, 1920, 1080);  // square: pillarbox
-  CHECK(p.scale > 1.054f && p.scale < 1.055f && p.y == 0.f && p.x > 419.f &&
-        p.x < 421.f);
+  CHECK(p.scale_x > 1.054f && p.scale_x < 1.055f && p.scale_y == p.scale_x &&
+        p.y == 0.f && p.x > 419.f && p.x < 421.f);
   p = FitInside(1920, 600, 1920, 1080);  // wide: letterbox
-  CHECK(p.scale == 1.f && p.x == 0.f && p.y == 240.f);
+  CHECK(p.scale_x == 1.f && p.scale_y == 1.f && p.x == 0.f && p.y == 240.f);
+}
+
+// ticket 1293: stretched Valorant runs the monitor at 1280x960 and the panel
+// stretches it to 16:9. With "stretch" the whole-monitor crop fills the
+// canvas the way window capture (OBS_BOUNDS_STRETCH) did on desktop 1.0.5
+void TestStretchPlacement() {
+  using follow_window::PlaceCrop;
+  printf("stretched res: the whole 1280x960 monitor fills a 1920x1080 "
+         "canvas, no bars\n");
+  auto p = PlaceCrop(1280, 960, 1280, 960, 1920, 1080, true);
+  CHECK(p.x == 0.f && p.y == 0.f && p.scale_x == 1.5f && p.scale_y == 1.125f);
+  CHECK(1280.f * p.scale_x == 1920.f && 960.f * p.scale_y == 1080.f);
+  printf("without stretch the same crop is pillarboxed (240 px a side)\n");
+  p = PlaceCrop(1280, 960, 1280, 960, 1920, 1080, false);
+  CHECK(p.x == 240.f && p.y == 0.f && p.scale_x == 1.125f &&
+        p.scale_y == 1.125f);
+  printf("stretch, but the window doesn't cover the monitor: aspect kept\n");
+  p = PlaceCrop(800, 600, 1280, 960, 1920, 1080, true);
+  CHECK(p.scale_x == p.scale_y && p.scale_x == 1.8f && p.x == 240.f &&
+        p.y == 0.f);
+  printf("stretch at the panel's own 16:9 mode changes nothing\n");
+  p = PlaceCrop(1920, 1080, 1920, 1080, 1920, 1080, true);
+  CHECK(p.scale_x == 1.f && p.scale_y == 1.f && p.x == 0.f && p.y == 0.f);
+  p = PlaceCrop(2560, 1440, 2560, 1440, 1920, 1080, true);
+  CHECK(p.scale_x == 0.75f && p.scale_y == 0.75f && p.x == 0.f && p.y == 0.f);
+  printf("stretch with nothing to place: the identity\n");
+  p = PlaceCrop(0, 0, 1280, 960, 1920, 1080, true);
+  CHECK(p.scale_x == 1.f && p.scale_y == 1.f && p.x == 0.f && p.y == 0.f);
+}
+
+void TestStretchConfig() {
+  printf("\"stretch\" is read from the monitor payload, off when absent\n");
+  settings::MonitorConfig on = Config(
+      R"({"method":1,"brb_when_unfocused":true,"cursor":true,)"
+      R"("follow_window":1000,"stretch":true})");
+  CHECK(on.stretch && on.follow_window == 1000);
+  settings::MonitorConfig off = Config(
+      R"({"method":1,"brb_when_unfocused":true,"follow_window":1000})");
+  CHECK(!off.stretch);
+  CHECK(!settings::ParseMonitorConfig(nullptr).stretch);
+  printf("a later START that follows a window sets stretch; one that "
+         "doesn't keeps it\n");
+  const settings::MonitorConfig plain =
+      Config(R"({"method":1,"brb_when_unfocused":true,"cursor":true})");
+  CHECK(settings::StretchAfterLaterStart(off, on) == true);
+  CHECK(settings::StretchAfterLaterStart(on, off) == false);
+  CHECK(settings::StretchAfterLaterStart(on, plain) == true);
+  CHECK(settings::StretchAfterLaterStart(off, plain) == false);
 }
 }  // namespace
 
@@ -1325,8 +1552,12 @@ int main(int, char**) {
   TestCoverGeometry();
   TestTabbedOut();
   TestKyleCases();
+  TestCardLabel();
+  TestCardLabelSwap();
   TestRawMember();
   TestFitInside();
+  TestStretchPlacement();
+  TestStretchConfig();
 
   printf(failures ? "FAILED (%d)\n" : "ALL PASSED\n", failures);
   return failures ? 1 : 0;
