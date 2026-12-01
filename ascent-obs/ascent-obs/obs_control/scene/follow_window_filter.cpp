@@ -212,7 +212,8 @@ std::string DecisionKey(const GuardDecision& d, const Probe& pre,
   char key[384];
   // whether the game is in front only tells game lines apart: a card says
   // the same either way
-  snprintf(key, sizeof(key), "%d|%d|%u|%s", (int)d.reason,
+  snprintf(key, sizeof(key), "%d|%d|%d|%u|%s", (int)d.reason,
+           (int)d.player_away,
            (int)(d.show_game && pre.foreground_is_game &&
                  now.foreground_is_game),
            d.reason == Reason::kTabbedOut ? cover.cover_pid : 0u,
@@ -246,11 +247,19 @@ std::string DecisionLine(const GuardDecision& d, const Probe& pre,
     }
   } else if (d.reason == Reason::kUnknown) {
     const Probe& unknown = !pre.snap.complete ? pre : now;
-    snprintf(line, sizeof(line), "follow-window: card (unknown: %s, error %u)",
+    snprintf(line, sizeof(line),
+             "follow-window: blank card (unknown: %s, error %u)",
              unknown.unknown_why ? unknown.unknown_why : "?",
              unknown.unknown_error);
+  } else if (d.player_away) {
+    // the desktop says unfocused, or the game is minimized
+    snprintf(line, sizeof(line), "follow-window: tabbed out card (%s)",
+             d.reason == Reason::kWindowGone ? "game minimized"
+                                             : ReasonName(d.reason));
   } else {
-    snprintf(line, sizeof(line), "follow-window: card (%s)",
+    // the game is hidden, but not because the player left it: no text
+    // (cardlabel)
+    snprintf(line, sizeof(line), "follow-window: blank card (%s)",
              ReasonName(d.reason));
   }
   return line;
@@ -455,10 +464,10 @@ void Render(void* data, gs_effect_t* effect) {
   const uint32_t cy = ovi.base_height;
 
   // rule 8: no read before this frame's acquire (just retargeted, or the
-  // source was hidden at the tick) is not ready: BRB
+  // source was hidden at the tick) is not ready: the blank card
   if (!f->have_pre) {
     f->brb_frames++;
-    f->card.Draw(cx, cy);
+    f->card.Draw(cx, cy, false);
     Notify(f, false, Reason::kUnknown);
     return;
   }
@@ -491,7 +500,8 @@ void Render(void* data, gs_effect_t* effect) {
   gs_texture_t* client = monitor ? CopyClient(f, monitor, d.crop) : nullptr;
   if (!client) {
     f->brb_frames++;
-    f->card.Draw(cx, cy);
+    // "Tabbed out" only when the player left the game (cardlabel)
+    f->card.Draw(cx, cy, ShownFor(d, false) == Shown::kTabbedOutCard);
     // a game decision that could not be drawn is a capture mismatch
     Notify(f, false, d.show_game ? Reason::kCaptureMismatch : d.reason);
     return;

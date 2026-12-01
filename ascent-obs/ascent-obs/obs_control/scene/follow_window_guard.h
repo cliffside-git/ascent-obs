@@ -491,6 +491,11 @@ struct Snapshot {
   int32_t margin = 0;               // rule 1 margin, px (-1 unknown)
   Rect client;                      // the target's client rect, screen px
   Rect monitor;                     // the recorded monitor, screen px
+  // the followed window still exists but is minimized (the player left it;
+  // an exclusive-fullscreen game minimizes on alt-tab). It only picks what
+  // the card says (cardlabel), so it is not compared: whether and when the
+  // game shows is exactly as before
+  bool target_minimized = false;
 
   bool operator==(const Snapshot& o) const {
     return complete == o.complete && target == o.target &&
@@ -594,7 +599,29 @@ struct GuardDecision {
   bool show_game = false;
   Rect crop;  // monitor-relative physical px, valid when show_game
   Reason reason = Reason::kSettling;
+  // the card is up because the player left the game (cardlabel): tabbed
+  // out, the desktop says the game isn't in front, or the game is minimized.
+  // Only then does the card say "Tabbed out"; for every other reason
+  // (capture mismatch, stale frame, settling, ...) it is blank, since the
+  // player may well be in the game
+  bool player_away = false;
 };
+
+// What one frame of the follow-window source shows (cardlabel).
+enum class Shown {
+  kGame,
+  kTabbedOutCard,  // the dark card with "Tabbed out"
+  kBlankCard,      // the same card without text
+};
+
+// |game_drawn|: the game's pixels could be drawn for a game decision (the
+// texture held the crop); a game decision that could not be is a blank card
+inline Shown ShownFor(const GuardDecision& d, bool game_drawn) {
+  if (d.show_game) {
+    return game_drawn ? Shown::kGame : Shown::kBlankCard;
+  }
+  return d.player_away ? Shown::kTabbedOutCard : Shown::kBlankCard;
+}
 
 // rule 5: the card for this long after any input changes
 const uint64_t kSettleNs = 100000000ull;  // 100 ms
@@ -686,10 +713,16 @@ inline GuardDecision Decide(const GuardInputs& in, SettleState& settle) {
     d.reason = Reason::kUnknown;
   } else if (!pre.window_alive || !now.window_alive) {
     d.reason = Reason::kWindowGone;
+    // away only when every read that lost the window saw it minimized, not
+    // destroyed or hidden (a game closing or loading isn't tabbed out)
+    d.player_away = (pre.window_alive || pre.target_minimized) &&
+                    (now.window_alive || now.target_minimized);
   } else if (!in.desktop_front) {
     d.reason = Reason::kDesktopUnfocused;
+    d.player_away = true;
   } else if (pre.tabbed_out || now.tabbed_out) {
     d.reason = Reason::kTabbedOut;
+    d.player_away = true;
   } else if (!on_monitor) {
     d.reason = Reason::kOffMonitor;
   } else if (pre != now) {
