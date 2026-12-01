@@ -66,18 +66,26 @@ void BRBSource::ReplaceSource(obs_source_t* source) {
     return;
   }
   // the first item enters the scene shown, as obs_scene_add leaves it (Create
-  // then sets it); a replacement keeps what the old one showed
-  const bool visible = source_item_ ? IsVisible() : true;
-  if (source_item_) {
-    obs_sceneitem_remove(source_item_);
-    source_item_ = nullptr;
-  }
+  // then sets it); a replacement keeps what the old one showed. One scene
+  // lock for the remove, add and visibility, so no frame renders a hidden
+  // BRB's new item, shown by obs_scene_add, over the game (Codex)
+  Swap swap = {this, source, source_item_ ? IsVisible() : true};
+  obs_scene_atomic_update(scene_, &BRBSource::SwapItem, &swap);
+  // the old source is released after its item left the scene
   source_.reset(new SourceContext(source));
-  source_item_ = obs_scene_add(scene_, source);
-  if (source_item_) {
-    obs_sceneitem_set_visible(source_item_, visible);
-    obs_sceneitem_set_order(source_item_,
-      visible ? OBS_ORDER_MOVE_TOP : OBS_ORDER_MOVE_BOTTOM);
+}
+
+void BRBSource::SwapItem(void* data, obs_scene_t* scene) {
+  Swap* s = static_cast<Swap*>(data);
+  if (s->self->source_item_) {
+    obs_sceneitem_remove(s->self->source_item_);
+    s->self->source_item_ = nullptr;
+  }
+  s->self->source_item_ = obs_scene_add(scene, s->source);
+  if (s->self->source_item_) {
+    obs_sceneitem_set_visible(s->self->source_item_, s->visible);
+    obs_sceneitem_set_order(s->self->source_item_,
+      s->visible ? OBS_ORDER_MOVE_TOP : OBS_ORDER_MOVE_BOTTOM);
   }
 }
 
