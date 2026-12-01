@@ -13,7 +13,7 @@
 // guard, and draws either the duplicated monitor (cursor included) cropped
 // 1:1 to the client rect and then scaled to fit the canvas (or, with
 // |stretch|, to fill it while the crop is the whole monitor: PlaceCrop), or
-// the "Tabbed out" card (tabbed_out_card.h).
+// the plain black card (tabbed_out_card.h).
 
 #include <obs.h>
 #include <cstdint>

@@ -11,6 +11,7 @@
 
 #include "obs_control/settings.h"
 #include "obs_control/scene/follow_window_guard.h"
+#include "obs_control/scene/tabbed_out_card.h"
 
 namespace {
 int failures = 0;
@@ -1098,7 +1099,9 @@ void TestKyleCases() {
 }
 
 // ---------------------------------------------------------------------------
-// cardlabel: the card says "Tabbed out" only when the player left the game
+// nocard: every hidden frame is the same plain black card with no text, for
+// any reason. player_away (cardlabel) only picks the decision log wording:
+// "tabbed out card" when the player left the game, else "blank card"
 
 using follow_window::Shown;
 using follow_window::ShownFor;
@@ -1113,86 +1116,91 @@ void Minimize(Snapshot& x) {
 }
 
 void TestCardLabel() {
+  printf("nocard: the card is opaque black\n");
+  CHECK(tabbed_out_card::kBackground == 0xFF000000u);
+
   printf("cardlabel: in the game -> the game, no card\n");
   GuardInputs in = Good(10000 * kMs);
   SettleState s = Settled(in);
   in.now_ns += 16 * kMs;
   GuardDecision d = Run(in, s);
   CHECK(d.reason == Reason::kGame && ShownOf(d) == Shown::kGame);
-  printf("cardlabel: a game decision whose pixels could not be drawn -> blank "
+  printf("cardlabel: a game decision whose pixels could not be drawn -> the "
          "card\n");
-  CHECK(ShownFor(d, false) == Shown::kBlankCard);
+  CHECK(ShownFor(d, false) == Shown::kCard);
 
-  printf("cardlabel: tabbed out -> \"Tabbed out\"\n");
+  printf("cardlabel: tabbed out -> the card, no text\n");
   d = Broken([](GuardInputs& x) { Both(x, TabOut); });
-  CHECK(d.reason == Reason::kTabbedOut && ShownOf(d) == Shown::kTabbedOutCard);
+  CHECK(d.reason == Reason::kTabbedOut && ShownOf(d) == Shown::kCard);
+  CHECK(d.player_away);  // logged as "tabbed out card"
   d = Broken([](GuardInputs& x) { TabOut(x.render); });  // seen at render
-  CHECK(d.reason == Reason::kTabbedOut && ShownOf(d) == Shown::kTabbedOutCard);
+  CHECK(d.reason == Reason::kTabbedOut && ShownOf(d) == Shown::kCard);
 
-  printf("cardlabel: the desktop says unfocused -> \"Tabbed out\"\n");
+  printf("cardlabel: the desktop says unfocused -> the card, no text\n");
   d = Broken([](GuardInputs& x) { x.desktop_front = false; });
   CHECK(d.reason == Reason::kDesktopUnfocused &&
-        ShownOf(d) == Shown::kTabbedOutCard);
+        ShownOf(d) == Shown::kCard);
 
   printf("cardlabel: the game minimized (window gone, still there) -> "
-         "\"Tabbed out\"\n");
+         "the card, no text\n");
   d = Broken([](GuardInputs& x) { Both(x, Minimize); });
-  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kTabbedOutCard);
+  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kCard);
   d = Broken([](GuardInputs& x) { Minimize(x.render); });  // minimized at render
-  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kTabbedOutCard);
+  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kCard);
 
-  printf("cardlabel: window destroyed or hidden -> blank card\n");
+  printf("cardlabel: window destroyed or hidden -> the card\n");
   d = Broken([](GuardInputs& x) {
     Both(x, [](Snapshot& y) { y.window_alive = false; });
   });
-  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kBlankCard);
-  printf("cardlabel: one read minimized, the other destroyed -> blank card\n");
+  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kCard);
+  printf("cardlabel: one read minimized, the other destroyed -> the card\n");
   d = Broken([](GuardInputs& x) {
     Minimize(x.pre);
     x.render.window_alive = false;
   });
-  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kBlankCard);
+  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kCard);
 
-  printf("cardlabel: unknown read -> blank card\n");
+  printf("cardlabel: unknown read -> the card\n");
   d = Broken([](GuardInputs& x) { x.pre.complete = false; });
-  CHECK(d.reason == Reason::kUnknown && ShownOf(d) == Shown::kBlankCard);
+  CHECK(d.reason == Reason::kUnknown && ShownOf(d) == Shown::kCard);
 
-  printf("cardlabel: off the monitor -> blank card\n");
+  printf("cardlabel: off the monitor -> the card\n");
   d = Broken([](GuardInputs& x) {
     Both(x, [](Snapshot& y) { y.client = R(-10, 100, 1356, 868); });
   });
-  CHECK(d.reason == Reason::kOffMonitor && ShownOf(d) == Shown::kBlankCard);
+  CHECK(d.reason == Reason::kOffMonitor && ShownOf(d) == Shown::kCard);
 
-  printf("cardlabel: changed since acquire -> blank card\n");
+  printf("cardlabel: changed since acquire -> the card\n");
   d = Broken([](GuardInputs& x) { x.render.client = R(110, 111, 1476, 879); });
   CHECK(d.reason == Reason::kChangedSinceAcquire &&
-        ShownOf(d) == Shown::kBlankCard);
+        ShownOf(d) == Shown::kCard);
 
-  printf("cardlabel: capture mismatch (no image, wrong size) -> blank card\n");
+  printf("cardlabel: capture mismatch (no image, wrong size) -> the card\n");
   d = Broken([](GuardInputs& x) { x.frame.valid = false; });
-  CHECK(d.reason == Reason::kCaptureMismatch && ShownOf(d) == Shown::kBlankCard);
+  CHECK(d.reason == Reason::kCaptureMismatch && ShownOf(d) == Shown::kCard);
+  CHECK(!d.player_away);  // logged as "blank card"
   d = Broken([](GuardInputs& x) { x.frame.area = R(0, 0, 1280, 720); });
-  CHECK(d.reason == Reason::kCaptureMismatch && ShownOf(d) == Shown::kBlankCard);
+  CHECK(d.reason == Reason::kCaptureMismatch && ShownOf(d) == Shown::kCard);
 
-  printf("cardlabel: settling -> blank card\n");
+  printf("cardlabel: settling -> the card\n");
   GuardInputs st = Good(10000 * kMs);
   SettleState sst = Settled(st);
   st.now_ns += 16 * kMs;
   Both(st, [](Snapshot& x) { x.client = R(200, 111, 1566, 879); });  // moved
   d = Run(st, sst);
-  CHECK(d.reason == Reason::kSettling && ShownOf(d) == Shown::kBlankCard);
+  CHECK(d.reason == Reason::kSettling && ShownOf(d) == Shown::kCard);
 
   printf("cardlabel: no new desktop image (stale frame, the AMD access-lost "
-         "case) -> blank card\n");
+         "case) -> the card\n");
   live_frames = false;
   GuardInputs sf = Good(5000 * kMs);
   sf.frame.present_ns = 0;
   SettleState ssf;
   d = StepTo(sf, ssf, 5300 * kMs);
-  CHECK(d.reason == Reason::kStaleFrame && ShownOf(d) == Shown::kBlankCard);
+  CHECK(d.reason == Reason::kStaleFrame && ShownOf(d) == Shown::kCard);
   live_frames = true;
 
-  printf("cardlabel: minimized only picks the text: it changes no decision "
+  printf("cardlabel: minimized only picks the log wording: it changes no decision "
          "and restarts no settle\n");
   GuardInputs m = Good(10000 * kMs);
   SettleState sm = Settled(m);
@@ -1204,9 +1212,10 @@ void TestCardLabel() {
 
 // The AMD case: the capture keeps failing while the player is in the game,
 // then they tab out and back. Every frame is a card (never the game), and the
-// text follows the reason on the very frame it changes.
+// log wording follows the reason on the very frame it changes; the card is
+// the same plain black throughout.
 void TestCardLabelSwap() {
-  printf("cardlabel: in the game with a broken capture -> blank card\n");
+  printf("cardlabel: in the game with a broken capture -> the card\n");
   GuardInputs in = Good(10000 * kMs);
   SettleState s = Settled(in);
   in.frame.valid = false;  // DXGI lost access: no image
@@ -1217,12 +1226,12 @@ void TestCardLabelSwap() {
     GuardDecision d = Run(in, s);
     any_game |= d.show_game;
     ok &= d.reason == Reason::kCaptureMismatch &&
-          ShownOf(d) == Shown::kBlankCard;
+          ShownOf(d) == Shown::kCard;
   }
   CHECK(ok);
 
-  printf("cardlabel: tab out with the capture still broken -> \"Tabbed out\" "
-         "from the first frame\n");
+  printf("cardlabel: tab out with the capture still broken -> the card, no "
+         "text, from the first frame\n");
   Both(in, TabOut);
   ok = true;
   for (int i = 0; i < 30; i++) {
@@ -1230,11 +1239,11 @@ void TestCardLabelSwap() {
     GuardDecision d = Run(in, s);
     any_game |= d.show_game;
     ok &= d.reason == Reason::kTabbedOut &&
-          ShownOf(d) == Shown::kTabbedOutCard;
+          ShownOf(d) == Shown::kCard;
   }
   CHECK(ok);
 
-  printf("cardlabel: back in the game, capture still broken -> blank card "
+  printf("cardlabel: back in the game, capture still broken -> the card "
          "from the first frame\n");
   Both(in, TabIn);
   ok = true;
@@ -1243,20 +1252,20 @@ void TestCardLabelSwap() {
     GuardDecision d = Run(in, s);
     any_game |= d.show_game;
     ok &= d.reason == Reason::kCaptureMismatch &&
-          ShownOf(d) == Shown::kBlankCard;
+          ShownOf(d) == Shown::kCard;
   }
   CHECK(ok);
 
-  printf("cardlabel: out again -> \"Tabbed out\" at once; no frame of game "
+  printf("cardlabel: out again -> the card at once; no frame of game "
          "in the whole sequence\n");
   Both(in, TabOut);
   in.now_ns += 16 * kMs;
   GuardDecision d = Run(in, s);
   any_game |= d.show_game;
-  CHECK(ShownOf(d) == Shown::kTabbedOutCard);
+  CHECK(ShownOf(d) == Shown::kCard);
   CHECK(!any_game);
 
-  printf("cardlabel: the capture recovers while out, then back in -> blank "
+  printf("cardlabel: the capture recovers while out, then back in -> the "
          "card while it settles (400 ms), then the game\n");
   in.frame.valid = true;
   for (int i = 0; i < 10; i++) {
@@ -1264,16 +1273,257 @@ void TestCardLabelSwap() {
     d = Run(in, s);
     any_game |= d.show_game;
   }
-  CHECK(!any_game && ShownOf(d) == Shown::kTabbedOutCard);
+  CHECK(!any_game && ShownOf(d) == Shown::kCard);
   Both(in, TabIn);
   in.now_ns += 16 * kMs;
   const uint64_t back = in.now_ns;
   d = Run(in, s);
-  CHECK(d.reason == Reason::kSettling && ShownOf(d) == Shown::kBlankCard);
+  CHECK(d.reason == Reason::kSettling && ShownOf(d) == Shown::kCard);
   d = StepTo(in, s, back + 399 * kMs);
-  CHECK(!d.show_game && ShownOf(d) == Shown::kBlankCard);
+  CHECK(!d.show_game && ShownOf(d) == Shown::kCard);
   d = StepTo(in, s, back + 400 * kMs);
   CHECK(ShownOf(d) == Shown::kGame);
+}
+
+// ---------------------------------------------------------------------------
+// nocard: after a return the last game frame is held, never black, while the
+// game is in front; while away it is the card; the held frame is always one
+// drawn before the player left
+
+using follow_window::GameDrawn;
+using follow_window::HoldLastGame;
+using follow_window::HoldState;
+
+// one rendered frame the way the filter does it: decide, pick the hold, draw
+struct Sim {
+  SettleState settle;
+  HoldState hold;
+  uint64_t last_game_ns = 0;  // when the frame in the held texture was drawn
+};
+
+Shown Frame(GuardInputs& in, Sim& sim) {
+  GuardDecision d = Run(in, sim.settle);
+  d.hold_last_game =
+      HoldLastGame(d, in.render.target, sim.hold) && sim.hold.have_frame;
+  const Shown shown = ShownFor(d, true, sim.hold.have_frame);
+  if (shown == Shown::kGame) {
+    GameDrawn(in.render.target, sim.hold);
+    sim.last_game_ns = in.now_ns;
+  }
+  return shown;
+}
+
+struct Tally {
+  int game = 0;
+  int held = 0;
+  int card = 0;
+  bool held_after_leaving = false;  // a held frame drawn after |left_ns|
+};
+
+// |frames| frames 16 ms apart; |left_ns|: when the player left
+Tally Frames(GuardInputs& in, Sim& sim, int frames, uint64_t left_ns) {
+  Tally t;
+  for (int i = 0; i < frames; i++) {
+    in.now_ns += 16 * kMs;
+    const Shown s = Frame(in, sim);
+    t.game += s == Shown::kGame;
+    t.card += s == Shown::kCard;
+    if (s == Shown::kHeldGame) {
+      t.held++;
+      t.held_after_leaving |= sim.last_game_ns >= left_ns;
+    }
+  }
+  return t;
+}
+
+// in the game, then |leave| for 0.5 s, then |back|: returns what the 1 s
+// after the return showed (|away| gets what the time away showed)
+Tally LeaveAndReturn(void (*leave)(GuardInputs&), void (*back)(GuardInputs&),
+                     Tally* away) {
+  GuardInputs in = Good(10000 * kMs);
+  Sim sim;
+  sim.settle = Settled(in);
+  Tally before = Frames(in, sim, 5, 0);
+  CHECK(before.game == 5);
+  const uint64_t left = in.now_ns + 1;  // frames after this are away
+  leave(in);
+  *away = Frames(in, sim, 30, left);
+  back(in);
+  return Frames(in, sim, 60, left);
+}
+
+void TabOutBoth(GuardInputs& in) { Both(in, TabOut); }
+void TabInBoth(GuardInputs& in) { Both(in, TabIn); }
+void Unfocus(GuardInputs& in) { in.desktop_front = false; }
+void Refocus(GuardInputs& in) { in.desktop_front = true; }
+void MinimizeBoth(GuardInputs& in) { Both(in, Minimize); }
+void RestoreBoth(GuardInputs& in) {
+  Both(in, [](Snapshot& x) {
+    x.window_alive = true;
+    x.target_minimized = false;
+  });
+}
+
+void TestHoldAfterReturn() {
+  printf("nocard: the held frame is off while away (Kyle's call)\n");
+  CHECK(!follow_window::kHoldWhileAway);
+
+  struct Case {
+    const char* what;
+    void (*leave)(GuardInputs&);
+    void (*back)(GuardInputs&);
+  } cases[] = {
+      {"alt-tab out and back", TabOutBoth, TabInBoth},
+      {"the desktop says unfocused, then focused", Unfocus, Refocus},
+      {"minimized, then restored", MinimizeBoth, RestoreBoth},
+  };
+  for (const Case& c : cases) {
+    printf("nocard: %s -> card while away; back: the held frame through the "
+           "settle, then the game, zero black frames\n", c.what);
+    Tally away;
+    Tally back = LeaveAndReturn(c.leave, c.back, &away);
+    CHECK(away.card == 30 && away.game == 0 && away.held == 0);
+    CHECK(back.card == 0);
+    // 400 ms (animated) or 100 ms (focus only) at 16 ms a frame
+    CHECK(back.held > 0 && back.held <= 26);
+    CHECK(back.game > 0);
+    printf("nocard: the held frame was drawn before the player left\n");
+    CHECK(!back.held_after_leaving);
+  }
+
+  printf("nocard: back with a stale image -> held until a fresh one, then "
+         "the game\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    const uint64_t left = in.now_ns + 1;
+    Both(in, TabOut);
+    Frames(in, sim, 30, left);
+    Both(in, TabIn);
+    live_frames = false;
+    in.frame.present_ns = in.now_ns;  // the last image is from before
+    Tally t = Frames(in, sim, 60, left);
+    CHECK(t.card == 0 && t.game == 0 && t.held == 60);
+    live_frames = true;
+    t = Frames(in, sim, 2, left);
+    CHECK(t.card == 0 && t.game == 2 && !t.held_after_leaving);
+  }
+
+  printf("nocard: the return seen only at render -> card for that frame "
+         "(pre still away), then held\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    Both(in, TabOut);
+    Frames(in, sim, 30, 0);
+    TabIn(in.render);
+    in.now_ns += 16 * kMs;
+    CHECK(Frame(in, sim) == Shown::kCard);
+    TabIn(in.pre);
+    in.now_ns += 16 * kMs;
+    CHECK(Frame(in, sim) == Shown::kHeldGame);
+  }
+
+  printf("nocard: something else after the return (capture mismatch) -> the "
+         "card, and no hold until the game is drawn again\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    Both(in, TabOut);
+    Frames(in, sim, 30, 0);
+    Both(in, TabIn);
+    Tally t = Frames(in, sim, 3, 0);
+    CHECK(t.held == 3);
+    in.frame.valid = false;
+    t = Frames(in, sim, 3, 0);
+    CHECK(t.card == 3 && t.held == 0);
+    in.frame.valid = true;
+    t = Frames(in, sim, 60, 0);
+    CHECK(t.held == 0 && t.game > 0);
+  }
+
+  printf("nocard: a settle with no tab-out before it (the window moved) -> "
+         "the card, as before\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    Both(in, [](Snapshot& x) { x.client = R(200, 111, 1566, 879); });
+    Tally t = Frames(in, sim, 3, 0);
+    CHECK(t.card == 3 && t.held == 0);
+  }
+
+  printf("nocard: no game frame drawn yet (started tabbed out) -> the card "
+         "after the return\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Both(in, TabOut);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    Both(in, TabIn);
+    Tally t = Frames(in, sim, 60, 0);
+    CHECK(t.held == 0 && t.game > 0);
+  }
+
+  printf("nocard: back to a different window -> no hold of the old one\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    Both(in, TabOut);
+    Frames(in, sim, 30, 0);
+    Both(in, [](Snapshot& x) {
+      TabIn(x);
+      x.target = kTarget + 1;
+    });
+    Tally t = Frames(in, sim, 60, 0);
+    CHECK(t.held == 0 && t.game > 0);
+  }
+
+  printf("nocard: the target changes and changes back (A -> B -> A) while "
+         "away -> no hold of A's old frame (Codex)\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    Both(in, TabOut);
+    Frames(in, sim, 10, 0);
+    Both(in, [](Snapshot& x) { x.target = kTarget + 1; });
+    Frames(in, sim, 10, 0);
+    Both(in, [](Snapshot& x) { x.target = kTarget; });
+    Frames(in, sim, 10, 0);
+    Both(in, TabIn);
+    Tally t = Frames(in, sim, 60, 0);
+    CHECK(t.held == 0 && t.game > 0);
+  }
+
+  printf("nocard: out again during the hold -> the card at once\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    Both(in, TabOut);
+    Frames(in, sim, 30, 0);
+    Both(in, TabIn);
+    CHECK(Frames(in, sim, 5, 0).held == 5);
+    Both(in, TabOut);
+    Tally t = Frames(in, sim, 1, 0);
+    CHECK(t.card == 1);
+    Both(in, TabIn);
+    t = Frames(in, sim, 60, 0);
+    CHECK(t.card == 0 && t.held > 0 && t.game > 0);
+  }
 }
 
 void TestShellBand() {
@@ -1554,6 +1804,7 @@ int main(int, char**) {
   TestKyleCases();
   TestCardLabel();
   TestCardLabelSwap();
+  TestHoldAfterReturn();
   TestRawMember();
   TestFitInside();
   TestStretchPlacement();

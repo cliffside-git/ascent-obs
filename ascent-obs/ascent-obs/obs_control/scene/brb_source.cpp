@@ -26,8 +26,8 @@ bool BRBSource::Create(OBSData& data, obs_scene_t* scene,
   scene_ = scene;
 
   // a custom image only when the desktop names one that exists (none does
-  // today); else the "Tabbed out" card (rec135: the default
-  // be-right-back.png was never shipped, so BRB was plain black)
+  // today); else the plain black card, no text (nocard; the default
+  // be-right-back.png was never shipped, so BRB was always plain black)
   std::string image_file;
   if (data != nullptr) {
     const char* file_path =
@@ -93,7 +93,7 @@ void BRBSource::UseCard() {
   ReplaceSource(obs_source_create_private(tabbed_out_card::SourceId(), "BRB",
                                           nullptr));
   card_ = true;
-  blog(LOG_INFO, "BRB: tabbed out card");
+  blog(LOG_INFO, "BRB: plain black card");
   UpdateImagePosition();
 }
 
