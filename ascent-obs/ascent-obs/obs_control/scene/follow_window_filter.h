@@ -11,7 +11,8 @@
 // the duplicator's video_tick acquires the frame. The filter's render reads
 // every fact again, asks the capture what image it holds, asks the pure
 // guard, and draws either the duplicated monitor (cursor included) cropped
-// 1:1 to the client rect and then scaled to fit the canvas, or the BRB fill.
+// 1:1 to the client rect and then scaled to fit the canvas, or the "Tabbed
+// out" card (tabbed_out_card.h).
 
 #include <obs.h>
 #include <cstdint>
@@ -32,9 +33,9 @@ obs_source_t* CreateFilter(uint64_t hwnd, int64_t monitor_handle,
 void Retarget(obs_source_t* filter, uint64_t hwnd);
 
 // called on the graphics thread once per change of what the filter draws
-// (game or BRB, and why, and the masked regions): |reason| is a ReasonKey, a
-// static string; |masks| is the event's "masks" JSON (MasksJson), empty when
-// nothing is masked. Set it before the filter is attached; the receiver
+// (game or the card, and why): |reason| is a ReasonKey, a static string;
+// |masks| is always empty since rec135 (nothing is masked; the receiver
+// leaves "masks" off the event when it is). Set it before the filter is attached; the receiver
 // posts to the command thread.
 typedef std::function<void(bool show_game, const char* reason,
                            const std::string& masks)>

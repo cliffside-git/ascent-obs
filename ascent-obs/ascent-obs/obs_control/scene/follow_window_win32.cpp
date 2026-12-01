@@ -2,7 +2,12 @@
 
 #include <windows.h>
 #include <dwmapi.h>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <vector>
+#include <chrono>
+#include <util/base.h>
 #include <util/platform.h>
 
 #pragma comment(lib, "dwmapi.lib")
@@ -188,6 +193,7 @@ ReadResult ReadFacts(HWND hwnd, const Rect& area, bool shell_band,
   f->minimized = IsIconic(hwnd) != FALSE;
   const LONG ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
   f->click_through = (ex_style & WS_EX_TRANSPARENT) != 0;
+  f->topmost = (ex_style & WS_EX_TOPMOST) != 0;
   if ((ex_style & WS_EX_LAYERED) != 0) {
     // fails for an UpdateLayeredWindow window: opacity unknown, it draws
     BYTE alpha = 255;
@@ -202,6 +208,51 @@ ReadResult ReadFacts(HWND hwnd, const Rect& area, bool shell_band,
   return ReadResult::kFacts;
 }
 
+// every top-level window FindWindowExW returns, in its order. Leaves
+// |*complete| false with the reason when it stops short
+void EnumerateTopLevel(std::vector<uint64_t>* enumerated, bool* complete,
+                       const char** why, uint32_t* error_out) {
+  HWND prev = nullptr;
+  while (true) {
+    SetLastError(ERROR_SUCCESS);
+    HWND next = FindWindowExW(nullptr, prev, nullptr, nullptr);
+    if (!next) {
+      // the end leaves no error; a |prev| destroyed since the last call
+      // gives ERROR_INVALID_WINDOW_HANDLE and stops short (Codex): the
+      // windows after it were never seen, so unknown
+      DWORD error = GetLastError();
+      if (error != ERROR_SUCCESS) {
+        *complete = false;
+        *why = "top-level enumeration broke off";
+        *error_out = error;
+      }
+      return;
+    }
+    if (enumerated->size() > kListLimit) {
+      *complete = false;
+      *why = "top-level enumeration over the limit";
+      return;
+    }
+    enumerated->push_back((uint64_t)(uintptr_t)next);
+    prev = next;
+  }
+}
+
+// the normal z-order list, top to bottom; false when it didn't finish
+bool WalkTopList(std::vector<uint64_t>* listed) {
+  SetLastError(ERROR_SUCCESS);
+  HWND w = GetTopWindow(nullptr);
+  while (w) {
+    if (listed->size() > kListLimit) {
+      return false;
+    }
+    listed->push_back((uint64_t)(uintptr_t)w);
+    SetLastError(ERROR_SUCCESS);
+    w = GetWindow(w, GW_HWNDNEXT);
+  }
+  return GetLastError() == ERROR_SUCCESS;
+}
+
 std::string ClassOf(HWND hwnd) {
   char name[256] = {0};
   int n = GetClassNameA(hwnd, name, (int)sizeof(name));
@@ -210,6 +261,30 @@ std::string ClassOf(HWND hwnd) {
 
 }  // namespace
 
+std::string ExeName(uint32_t pid) {
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!process) {
+    return "?";
+  }
+  wchar_t path[MAX_PATH] = {0};
+  DWORD size = MAX_PATH;
+  const bool ok = QueryFullProcessImageNameW(process, 0, path, &size) != FALSE;
+  CloseHandle(process);
+  if (!ok) {
+    return "?";
+  }
+  const wchar_t* name = path;
+  for (const wchar_t* c = path; *c; c++) {
+    if (*c == L'\\' || *c == L'/') {
+      name = c + 1;
+    }
+  }
+  char utf8[MAX_PATH * 3] = {0};
+  int n = WideCharToMultiByte(CP_UTF8, 0, name, -1, utf8, (int)sizeof(utf8),
+                              nullptr, nullptr);
+  return n > 0 ? std::string(utf8) : std::string("?");
+}
+
 namespace {
 // the handle Windows gave 64-bit code: sign-extended from its 32 bits
 HMONITOR ToHmonitor(int64_t monitor_handle) {
@@ -217,16 +292,200 @@ HMONITOR ToHmonitor(int64_t monitor_handle) {
 }
 }  // namespace
 
-Win32Facts::Win32Facts(uint64_t hwnd, int64_t monitor_handle)
+// s28-cheapguard: one background thread per followed window runs the
+// shell-band scan (top-level enumeration + normal list walk) every
+// kBandScanMs and pumps WinEvent hooks; each event that names a top-level
+// window (created, shown, uncloaked, foreground) adds it to
+// the windows the per-frame read checks until a scan that began after the
+// event has run. A scan older than kBandMaxAgeNs, hooks that didn't install,
+// or too many named windows make the read do the full scan itself.
+// Moves and z-order changes need no event: the windows above the game are
+// walked every frame, a cached shell-band window is checked (rect, shown,
+// cloaked) every frame wherever it is, and the game's own rect is read per
+// frame. Only a window that didn't exist at the last scan is new to the
+// cache, and creating, showing or uncloaking it names it. (No
+// EVENT_OBJECT_LOCATIONCHANGE hook: it fires for every cursor move.)
+const UINT kBandScanMs = 250;
+const uint64_t kBandMaxAgeNs = 1000ull * 1000 * 1000;
+
+class BandWatcher {
+public:
+  BandWatcher() : thread_([this] { Run(); }) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    ready_.wait(lock, [this] { return thread_id_ != 0; });
+  }
+  ~BandWatcher() {
+    PostThreadMessageW(thread_id_, WM_QUIT, 0, 0);
+    thread_.join();
+  }
+  BandWatcher(const BandWatcher&) = delete;
+  BandWatcher& operator=(const BandWatcher&) = delete;
+
+  bool Candidates(uint64_t game, uint64_t now_ns, std::vector<uint64_t>* out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return BandCandidates(hooks_, overflow_gen_ != 0, scan_, named_, now_ns,
+                          kBandMaxAgeNs, game, out);
+  }
+
+  bool WaitForScan(uint32_t timeout_ms) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    return ready_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                           [this] { return scan_.valid && hooks_; });
+  }
+
+private:
+  static thread_local BandWatcher* current_;
+
+  static void CALLBACK OnEvent(HWINEVENTHOOK, DWORD event, HWND hwnd,
+                               LONG object, LONG child, DWORD, DWORD) {
+    BandWatcher* self = current_;
+    if (!self || !hwnd || object != OBJID_WINDOW || child != CHILDID_SELF ||
+        event == EVENT_OBJECT_DESTROY || event == EVENT_OBJECT_HIDE) {
+      return;
+    }
+    // top-level windows only (message-only windows have another parent)
+    if (GetAncestor(hwnd, GA_PARENT) != GetDesktopWindow()) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(self->mutex_);
+    uint64_t gen = ++self->gen_;
+    if (!NoteEventWindow(&self->named_, (uint64_t)(uintptr_t)hwnd, gen)) {
+      self->overflow_gen_ = gen;
+    }
+  }
+
+  void Scan() {
+    BandScan scan;
+    scan.started_ns = os_gettime_ns();
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      scan.started_gen = gen_;
+    }
+    std::vector<uint64_t> listed;
+    std::vector<uint64_t> enumerated;
+    bool complete = WalkTopList(&listed);
+    const char* why = nullptr;
+    uint32_t error = 0;
+    if (complete) {
+      EnumerateTopLevel(&enumerated, &complete, &why, &error);
+    }
+    scan.valid = complete;
+    if (complete) {
+      scan.band = ShellBandWindows(enumerated, listed, 0);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!complete) {
+      // keep the windows named since the last good scan; the stale scan
+      // ages out into the full scan
+      return;
+    }
+    scan_ = scan;
+    PruneEventWindows(&named_, scan.started_gen);
+    if (overflow_gen_ != 0 && overflow_gen_ <= scan.started_gen) {
+      overflow_gen_ = 0;
+    }
+    ready_.notify_all();
+  }
+
+  void Run() {
+    current_ = this;
+    MSG msg;
+    // the thread's message queue, before anyone posts WM_QUIT to it
+    PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+    const DWORD flags = WINEVENT_OUTOFCONTEXT;
+    HWINEVENTHOOK hooks[] = {
+        SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_REORDER, nullptr,
+                        OnEvent, 0, 0, flags),
+        SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, nullptr,
+                        OnEvent, 0, 0, flags),
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+                        nullptr, OnEvent, 0, 0, flags),
+    };
+    bool all = true;
+    for (HWINEVENTHOOK h : hooks) {
+      all = all && h != nullptr;
+    }
+    UINT_PTR timer = SetTimer(nullptr, 0, kBandScanMs, nullptr);
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      hooks_ = all && timer != 0;
+      thread_id_ = GetCurrentThreadId();
+    }
+    ready_.notify_all();
+    if (!hooks_) {
+      blog(LOG_WARNING,
+           "follow-window: WinEvent hooks or timer failed (%lu); every probe "
+           "enumerates the shell bands",
+           GetLastError());
+    } else {
+      Scan();
+    }
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+      if (msg.message == WM_TIMER && msg.hwnd == nullptr) {
+        if (hooks_) {
+          Scan();
+        }
+        continue;
+      }
+      DispatchMessageW(&msg);
+    }
+    if (timer) {
+      KillTimer(nullptr, timer);
+    }
+    for (HWINEVENTHOOK h : hooks) {
+      if (h) {
+        UnhookWinEvent(h);
+      }
+    }
+    current_ = nullptr;
+  }
+
+  std::mutex mutex_;
+  std::condition_variable ready_;
+  DWORD thread_id_ = 0;
+  bool hooks_ = false;
+  uint64_t gen_ = 0;
+  uint64_t overflow_gen_ = 0;
+  BandScan scan_;
+  std::vector<EventWindow> named_;
+  std::thread thread_;
+};
+
+thread_local BandWatcher* BandWatcher::current_ = nullptr;
+
+Win32Facts::Win32Facts(uint64_t hwnd, int64_t monitor_handle,
+                       bool watch_bands)
     : target_(hwnd), game_pid_(0), monitor_handle_(monitor_handle) {
   HWND h = (HWND)(uintptr_t)hwnd;
   if (IsWindow(h)) {
     game_pid_ = PidOf(h);
   }
+  if (watch_bands) {
+    watcher_.reset(new BandWatcher());
+  }
+}
+
+Win32Facts::~Win32Facts() = default;
+
+bool Win32Facts::WaitForBandScan(uint32_t timeout_ms) {
+  return watcher_ && watcher_->WaitForScan(timeout_ms);
 }
 
 uint64_t Win32Facts::monitor_bits() const {
   return (uint64_t)(uintptr_t)ToHmonitor(monitor_handle_);
+}
+
+std::string Win32Facts::ExeOf(uint32_t pid) {
+  for (const auto& e : exes_) {
+    if (e.first == pid) {
+      return e.second;
+    }
+  }
+  if (exes_.size() >= 32) {
+    exes_.clear();
+  }
+  exes_.emplace_back(pid, ExeName(pid));
+  return exes_.back().second;
 }
 
 Probe Win32Facts::Read(bool may_adopt) {
@@ -258,9 +517,10 @@ Probe Win32Facts::Read(bool may_adopt) {
   s.target = target_;
   s.window_alive = !res.gone && res.target == target_;
 
-  // rule 1
-  s.foreground_is_game = foreground && game_pid_ != 0 &&
+  // rule 1: whether the game's pid is in front, and whether any window is
+  p.foreground_is_game = foreground && game_pid_ != 0 &&
                          foreground_pid == game_pid_;
+  p.foreground_exists = foreground != nullptr;
 
   // rule 3: the monitor
   MONITORINFO mi;
@@ -276,7 +536,7 @@ Probe Win32Facts::Read(bool may_adopt) {
     p.unknown_why = "monitor read failed";
     p.unknown_error = GetLastError();
   }
-  // rule 2 masking: the margin for this monitor's DPI. Unknown DPI is an
+  // rule 1: the cover margin for this monitor's DPI. Unknown DPI is an
   // unfinished read (BRB), like a failed monitor read
   s.margin = MarginPx(MonitorDpi(monitor));
   if (s.margin < 0 && s.complete) {
@@ -289,15 +549,18 @@ Probe Win32Facts::Read(bool may_adopt) {
     HWND game = (HWND)(uintptr_t)target_;
     s.client = ClientRect(game);
 
-    // rule 2: walk the windows above the game, nearest first, and collect
-    // every occluder (its DWM bounds are its mask). A walk that doesn't
-    // reach the top (limit, a window gone mid-walk, a failed read) is
-    // unknown, never "uncovered". Past kMaxMasks occluders the frame is
-    // full BRB whatever lies above, so the walk stops there.
-    const Rect area = OcclusionArea(s.client, s.margin);
+    // rule 1 (rec135): walk the windows above the game, nearest first,
+    // until one makes it tabbed out: the task-switching UI always, and
+    // while the game is not in front a departure cover (IsDepartureCover).
+    // Overlays and toasts over a game in front show in the video. A walk
+    // that doesn't reach the top (limit, a window gone mid-walk, a failed
+    // read) is unknown, never "uncovered".
+    FrontFacts front;
+    front.foreground_is_game = p.foreground_is_game;
+    const Rect area = OcclusionArea(s.client, s.margin, s.monitor);
     uint64_t walk_start = os_gettime_ns();
     // one window: false when the read failed (unknown) or the walk can stop
-    // (past kMaxMasks occluders: full BRB whatever else is above)
+    // (a window made it tabbed out, whatever else is above)
     auto consider = [&](HWND hwnd, bool shell_band) {
       WindowFacts f;
       ReadResult r =
@@ -312,26 +575,29 @@ Probe Win32Facts::Read(bool may_adopt) {
       if (r != ReadResult::kFacts || !IsOccluder(game_pid_, area, f)) {
         return true;
       }
-      s.occluded = true;
-      s.occluders.push_back(f.rect);
-      if (!f.dwm_bounds) {
-        s.occluder_bounds_unknown = true;
+      const bool is_foreground = foreground != nullptr && hwnd == foreground;
+      std::string cls = ClassOf(hwnd);
+      const bool switcher = IsTaskSwitcherUi(
+          cls, cls == "Windows.UI.Core.CoreWindow" ? ExeOf(f.pid) : "");
+      const bool departure =
+          !p.foreground_is_game && IsDepartureCover(f, is_foreground, shell_band);
+      if (!switcher && !departure) {
+        p.overlays++;
+        return true;
       }
-      const std::string cls = ClassOf(hwnd);
-      if (p.occluder_pid == 0) {
-        p.occluder_pid = f.pid;
-        p.occluder_class = cls;
-      }
-      char name[320];
-      snprintf(name, sizeof(name), "pid %u class %s at %d,%d %dx%d%s%s",
-               f.pid, cls.c_str(), f.rect.left, f.rect.top, f.rect.width(),
-               f.rect.height(), shell_band ? " (shell band)" : "",
-               f.dwm_bounds ? "" : " (no DWM bounds)");
-      p.occluders.push_back(name);
-      return s.occluders.size() <= kMaxMasks;
+      (switcher ? front.switcher_cover : front.departure_cover) = true;
+      s.covers.push_back(f.rect);
+      p.cover_pid = f.pid;
+      p.cover_class = std::move(cls);
+      p.cover_switcher = switcher;
+      p.cover_rect = f.rect;
+      p.cover_is_foreground = is_foreground;
+      p.cover_topmost = f.topmost;
+      p.cover_shell_band = shell_band;
+      return false;
     };
 
-    // rule 2, the normal band: the windows above the game, nearest first
+    // the normal band: the windows above the game, nearest first
     SetLastError(ERROR_SUCCESS);
     HWND above = GetWindow(game, GW_HWNDPREV);
     bool stopped = false;
@@ -386,45 +652,16 @@ Probe Win32Facts::Read(bool may_adopt) {
       return true;
     };
     if (s.complete && !stopped) {
-      std::vector<std::vector<uint64_t>> walks(1);
-      walk_list(&walks[0]);
-      p.listed = (uint32_t)walks[0].size();
-      std::vector<uint64_t> enumerated;
-      HWND prev = nullptr;
-      while (s.complete) {
-        SetLastError(ERROR_SUCCESS);
-        HWND next = FindWindowExW(nullptr, prev, nullptr, nullptr);
-        if (!next) {
-          // the end leaves no error; a |prev| destroyed since the last call
-          // gives ERROR_INVALID_WINDOW_HANDLE and stops short (Codex): the
-          // windows after it were never seen, so unknown
-          DWORD error = GetLastError();
-          if (error != ERROR_SUCCESS) {
-            s.complete = false;
-            p.unknown_why = "top-level enumeration broke off";
-            p.unknown_error = error;
-          }
-          break;
-        }
-        if (enumerated.size() > kListLimit) {
-          s.complete = false;
-          p.unknown_why = "top-level enumeration over the limit";
-          break;
-        }
-        enumerated.push_back((uint64_t)(uintptr_t)next);
-        prev = next;
-      }
-      p.enumerated = (uint32_t)enumerated.size();
+      const uint64_t game_bits = (uint64_t)(uintptr_t)game;
       // a window reordered behind the game during a walk is missing from
       // that walk only. Before a window outside the list counts, walk the
       // list again (up to 2 more times) and keep only windows every walk
       // missed. Only windows that would cover the game (or can't be read)
       // need it, so most probes walk once.
+      std::vector<std::vector<uint64_t>> walks;
       std::vector<uint64_t> covering;
-      if (s.complete) {
-        const std::vector<uint64_t> band =
-            ShellBandWindows(enumerated, walks, (uint64_t)(uintptr_t)game);
-        p.shell_band = (uint32_t)band.size();
+      // the shell-band windows that would cover the game (or can't be read)
+      auto check_band = [&](const std::vector<uint64_t>& band) {
         for (uint64_t b : band) {
           WindowFacts f;
           ReadResult r = ReadFacts((HWND)(uintptr_t)b, area, true, s.monitor,
@@ -433,6 +670,81 @@ Probe Win32Facts::Read(bool may_adopt) {
               (r == ReadResult::kFacts && IsOccluder(game_pid_, area, f))) {
             covering.push_back(b);
           }
+        }
+      };
+      std::vector<uint64_t> cached;
+      if (watcher_ && watcher_->Candidates(game_bits, os_gettime_ns(), &cached)) {
+        // s28-cheapguard: the background scan's band plus every window an
+        // event named since it began; the list is walked only to confirm a
+        // window that would cover the game is outside it
+        p.full_scan = false;
+        p.candidates = (uint32_t)cached.size();
+        p.shell_band = (uint32_t)cached.size();
+        // Events arrive asynchronously (Codex): a toast created after the
+        // scan may not be named yet. FindWindowExW returns top-level windows
+        // top to bottom across every band (shell, system tools such as an
+        // always-on-top Task Manager, topmost, normal), so the windows it
+        // returns before the game are everything above it. Enumerate that
+        // prefix in every probe and check any window the cache doesn't hold
+        // (Codex, second pass: stopping at the normal list's top missed a
+        // window under a higher-band list top). Without the game in the
+        // enumeration this is the whole enumeration: the full-scan cost,
+        // never less safe.
+        if (s.complete) {
+          std::vector<uint64_t> prefix;
+          HWND prev = nullptr;
+          while (s.complete) {
+            SetLastError(ERROR_SUCCESS);
+            HWND next = FindWindowExW(nullptr, prev, nullptr, nullptr);
+            if (!next) {
+              DWORD error = GetLastError();
+              if (error != ERROR_SUCCESS) {
+                s.complete = false;
+                p.unknown_why = "top-level enumeration broke off";
+                p.unknown_error = error;
+              }
+              break;
+            }
+            if ((uint64_t)(uintptr_t)next == game_bits) {
+              break;
+            }
+            if (prefix.size() > kListLimit) {
+              s.complete = false;
+              p.unknown_why = "top-level enumeration over the limit";
+              break;
+            }
+            prefix.push_back((uint64_t)(uintptr_t)next);
+            prev = next;
+          }
+          p.enumerated = (uint32_t)prefix.size();
+          if (s.complete) {
+            // in this probe's enumeration order, like the full scan, so a
+            // cache refresh never reorders unchanged occluders (Codex)
+            check_band(OrderedCandidates(prefix, game_bits, cached));
+          }
+        }
+        if (!covering.empty()) {
+          walks.emplace_back();
+          if (walk_list(&walks.back())) {
+            covering = ShellBandWindows(covering, walks, game_bits);
+          }
+          p.listed = (uint32_t)walks.back().size();
+        }
+      } else {
+        walks.emplace_back();
+        walk_list(&walks[0]);
+        p.listed = (uint32_t)walks[0].size();
+        std::vector<uint64_t> enumerated;
+        if (s.complete) {
+          EnumerateTopLevel(&enumerated, &s.complete, &p.unknown_why,
+                            &p.unknown_error);
+        }
+        p.enumerated = (uint32_t)enumerated.size();
+        if (s.complete) {
+          const std::vector<uint64_t> band =
+              ShellBandWindows(enumerated, walks, game_bits);
+          p.shell_band = (uint32_t)band.size();
+          check_band(band);
         }
       }
       for (int retry = 0;
@@ -452,6 +764,7 @@ Probe Win32Facts::Read(bool may_adopt) {
         }
       }
     }
+    s.tabbed_out = TabbedOut(front);
     p.walk_ns = os_gettime_ns() - walk_start;
   }
 

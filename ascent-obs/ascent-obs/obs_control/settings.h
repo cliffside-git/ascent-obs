@@ -177,8 +177,12 @@ bool IsMonitorPrimaryWithBrb(bool brb_when_unfocused,
                              bool has_window);
 
 // monitor primary: show the monitor only while the game is in the
-// foreground and not minimized, otherwise show BRB
-bool MonitorPrimaryShowsMonitor(bool game_foreground, bool is_minimized);
+// foreground and not minimized, otherwise show BRB. A follow-window source
+// (|follows_window|) is always shown: its guard decides per frame from what
+// covers the game, so a click on another monitor keeps the game recording
+// while a desktop (every version) says "not in front" (rec135)
+bool MonitorPrimaryShowsMonitor(bool game_foreground, bool is_minimized,
+                                bool follows_window);
 
 // a game source is never added while brb_when_unfocused is set: the game
 // branch would select BRB while the monitor (the desktop) stays on top

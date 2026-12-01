@@ -296,8 +296,9 @@ bool settings::IsMonitorPrimaryWithBrb(bool brb_when_unfocused,
 }
 
 bool settings::MonitorPrimaryShowsMonitor(bool game_foreground,
-                                          bool is_minimized) {
-  return game_foreground && !is_minimized;
+                                          bool is_minimized,
+                                          bool follows_window) {
+  return follows_window || (game_foreground && !is_minimized);
 }
 
 bool settings::MonitorPrimaryRefusesGameSource(bool brb_when_unfocused,

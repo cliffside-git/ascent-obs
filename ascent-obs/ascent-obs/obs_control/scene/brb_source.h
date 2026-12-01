@@ -33,9 +33,22 @@ private:
 
   void UpdateImagePosition();
 
+  // the "Tabbed out" card (tabbed_out_card.h) instead of an image
+  void UseCard();
+  void ReplaceSource(obs_source_t* source);
+  struct Swap {
+    BRBSource* self;
+    obs_source_t* source;
+    bool visible;
+  };
+  // obs_scene_atomic_update callback for ReplaceSource
+  static void SwapItem(void* data, obs_scene_t* scene);
+
 private:
   std::unique_ptr<SourceContext> background_source_;
-  obs_scene_item*  background_scene_item_;
+  obs_scene_item*  background_scene_item_ = nullptr;
+  obs_scene_t* scene_ = nullptr;
+  bool card_ = false;  // source_ is the card, not an image
 
 };
 

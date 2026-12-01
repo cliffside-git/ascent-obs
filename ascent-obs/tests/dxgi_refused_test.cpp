@@ -306,7 +306,7 @@ Run CapturePass(HMONITOR monitor, double seconds) {
   game.complete = true;
   game.target = 1;
   game.window_alive = true;
-  game.foreground_is_game = true;
+  game.tabbed_out = false;
   game.client = monitor_rect;
   game.client.left += 16;
   game.client.top += 16;
