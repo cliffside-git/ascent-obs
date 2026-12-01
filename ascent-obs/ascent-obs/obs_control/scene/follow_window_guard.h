@@ -601,26 +601,93 @@ struct GuardDecision {
   Reason reason = Reason::kSettling;
   // the card is up because the player left the game (cardlabel): tabbed
   // out, the desktop says the game isn't in front, or the game is minimized.
-  // Only then does the card say "Tabbed out"; for every other reason
-  // (capture mismatch, stale frame, settling, ...) it is blank, since the
-  // player may well be in the game
+  // It only picks the decision log's wording ("tabbed out card" vs "blank
+  // card"); the card itself is the same plain black for every reason, with
+  // no text (nocard)
   bool player_away = false;
+  // draw the last game frame instead of the card (HoldLastGame); set by the
+  // filter, not by Decide
+  bool hold_last_game = false;
 };
 
-// What one frame of the follow-window source shows (cardlabel).
+// What one frame of the follow-window source shows: the game, the last game
+// frame held (HoldLastGame), or the plain black card. There is no card with
+// text, for any reason (nocard).
 enum class Shown {
   kGame,
-  kTabbedOutCard,  // the dark card with "Tabbed out"
-  kBlankCard,      // the same card without text
+  kHeldGame,  // the last game frame drawn, again
+  kCard,      // plain black (tabbed_out_card.h)
 };
 
 // |game_drawn|: the game's pixels could be drawn for a game decision (the
-// texture held the crop); a game decision that could not be is a blank card
-inline Shown ShownFor(const GuardDecision& d, bool game_drawn) {
-  if (d.show_game) {
-    return game_drawn ? Shown::kGame : Shown::kBlankCard;
+// texture held the crop); a game decision that could not be is the card.
+// |held_drawn|: the held frame could be drawn for a hold decision
+inline Shown ShownFor(const GuardDecision& d, bool game_drawn,
+                      bool held_drawn = false) {
+  if (d.show_game && game_drawn) {
+    return Shown::kGame;
   }
-  return d.player_away ? Shown::kTabbedOutCard : Shown::kBlankCard;
+  return d.hold_last_game && held_drawn ? Shown::kHeldGame : Shown::kCard;
+}
+
+// ---------------------------------------------------------------------------
+// Hold the last game frame after a return (nocard, altblack fix 1).
+//
+// Coming back to the game starts the 400 ms animated settle (rule 5), then
+// waits for a fresh image (rule 8). The player is already back in the game,
+// so the video must not be black: instead of the card the filter draws the
+// last game frame it drew before the player left, until the live game passes
+// the settle. That frame passed every rule when it was drawn live, so holding
+// it shows nothing new: never the departing window, never the switcher.
+//
+// Hold only straight after the player was away (player_away) and only for
+// the reasons the return itself causes (settling, stale frame, changed since
+// acquire). Anything else in between (a capture mismatch, the window
+// destroyed, an unfinished read, a retarget) drops the hold: the card.
+
+// Also hold the frame while the player is away, so the video reads as paused
+// instead of black (altblack fix 2). Off: Kyle's call.
+const bool kHoldWhileAway = false;
+
+struct HoldState {
+  bool have_frame = false;  // a game frame was drawn (GameDrawn)
+  uint64_t target = 0;      // the window that frame shows
+  bool armed = false;       // the player left after that frame was drawn
+};
+
+// The filter drew a game frame of |target|: that frame is the one held.
+inline void GameDrawn(uint64_t target, HoldState& h) {
+  h.have_frame = true;
+  h.target = target;
+}
+
+// Whether to draw the held frame for |d| (the render read followed
+// |target|). Call once per decision, after Decide. Updates |h|.
+inline bool HoldLastGame(const GuardDecision& d, uint64_t target,
+                         HoldState& h) {
+  if (d.show_game) {
+    // the live game is shown; one that can't be drawn is the card, and
+    // nothing is held again until the player leaves again
+    h.armed = false;
+    return false;
+  }
+  if (h.have_frame && target != h.target) {
+    // another window now (adopted, or back to an old one): its frame is
+    // gone for good, even if the target changes back (Codex)
+    h = HoldState();
+  }
+  if (d.player_away) {
+    h.armed = h.have_frame;
+    return kHoldWhileAway && h.have_frame;
+  }
+  const bool returning = d.reason == Reason::kSettling ||
+                         d.reason == Reason::kStaleFrame ||
+                         d.reason == Reason::kChangedSinceAcquire;
+  if (!returning) {
+    h.armed = false;
+    return false;
+  }
+  return h.armed && h.have_frame;
 }
 
 // rule 5: the card for this long after any input changes

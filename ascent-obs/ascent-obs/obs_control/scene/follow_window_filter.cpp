@@ -66,7 +66,6 @@ struct Filter {
   std::string held_line;  // the latest change not written yet, and its key
   std::string held_key;
   uint32_t held_changes = 0;
-  tabbed_out_card::Card card;
   gs_texrender_t* texrender = nullptr;  // the whole monitor, cursor drawn
   gs_texture_t* client_texture = nullptr;  // the client rect, copied 1:1
   uint32_t client_cx = 0;
@@ -80,6 +79,13 @@ struct Filter {
   uint64_t full_scans = 0;  // probes that enumerated the shell bands themselves
   uint64_t game_frames = 0;
   uint64_t brb_frames = 0;
+  uint64_t held_frames = 0;
+  // the last game frame drawn stays in |client_texture| (only a drawn game
+  // frame writes it); where it was placed, to draw it again (HoldLastGame)
+  HoldState hold;
+  Rect held_crop;
+  uint32_t held_mw = 0;
+  uint32_t held_mh = 0;
 
   Filter(obs_source_t* source, uint64_t hwnd, int64_t monitor, bool front,
          bool fill)
@@ -117,14 +123,16 @@ void LogCost(Filter* f) {
        "p50 %u us p99 %u us max %u us (windows walked mean %llu max %u; "
        "top-level windows enumerated mean %llu, shell-band max %u; "
        "full scans %llu, cached %llu); "
-       "whole probe p50 %u us p99 %u us max %u us; frames game %llu brb %llu",
+       "whole probe p50 %u us p99 %u us max %u us; frames game %llu brb %llu "
+       "held %llu",
        n, (unsigned long long)(sum / n), Percentile(f->walk_us, 0.5),
        Percentile(f->walk_us, 0.99), max_walk,
        (unsigned long long)(f->walked_sum / n), f->walked_max,
        (unsigned long long)(f->enumerated_sum / n), f->shell_band_max,
        (unsigned long long)f->full_scans,
        (unsigned long long)(n - f->full_scans), Percentile(f->probe_us, 0.5), Percentile(f->probe_us, 0.99), max_probe,
-       (unsigned long long)f->game_frames, (unsigned long long)f->brb_frames);
+       (unsigned long long)f->game_frames, (unsigned long long)f->brb_frames,
+       (unsigned long long)f->held_frames);
   f->walk_us.clear();
   f->probe_us.clear();
   f->walked_sum = 0;
@@ -134,6 +142,7 @@ void LogCost(Filter* f) {
   f->full_scans = 0;
   f->game_frames = 0;
   f->brb_frames = 0;
+  f->held_frames = 0;
 }
 
 void CountCost(Filter* f, const Probe& p) {
@@ -164,6 +173,7 @@ void ApplyPendingTarget(Filter* f) {
   }
   f->facts.reset(new Win32Facts(hwnd, f->monitor_handle));
   f->settle = SettleState();
+  f->hold = HoldState();  // never hold the old window's frame
   f->have_pre = false;
   f->logged = false;
   blog(LOG_INFO, "follow-window: now following hwnd 0x%llx (pid %u)",
@@ -184,6 +194,8 @@ void OnTick(void* data, float seconds) {
   if (!parent || !obs_source_showing(parent)) {
     f->hidden_since_render = true;
     f->have_pre = false;
+    // nothing seen while hidden: hold no frame from before it (Codex)
+    f->hold = HoldState();
     // the first decision once shown again is reported to the desktop
     f->notifier = ReasonNotifier();
     return;
@@ -212,8 +224,8 @@ std::string DecisionKey(const GuardDecision& d, const Probe& pre,
   char key[384];
   // whether the game is in front only tells game lines apart: a card says
   // the same either way
-  snprintf(key, sizeof(key), "%d|%d|%d|%u|%s", (int)d.reason,
-           (int)d.player_away,
+  snprintf(key, sizeof(key), "%d|%d|%d|%d|%u|%s", (int)d.reason,
+           (int)d.player_away, (int)d.hold_last_game,
            (int)(d.show_game && pre.foreground_is_game &&
                  now.foreground_is_game),
            d.reason == Reason::kTabbedOut ? cover.cover_pid : 0u,
@@ -230,6 +242,11 @@ std::string DecisionLine(const GuardDecision& d, const Probe& pre,
              d.crop.left, d.crop.top, d.crop.width(), d.crop.height(),
              in_front ? "in front, overlays over it show"
                       : "not in front, nothing of the player's over it");
+  } else if (d.hold_last_game) {
+    // back in the game: the frame from before they left, not black
+    snprintf(line, sizeof(line),
+             "follow-window: last game frame held (%s)",
+             ReasonName(d.reason));
   } else if (d.reason == Reason::kTabbedOut) {
     const Probe& cover = now.snap.tabbed_out ? now : pre;
     {
@@ -257,8 +274,7 @@ std::string DecisionLine(const GuardDecision& d, const Probe& pre,
              d.reason == Reason::kWindowGone ? "game minimized"
                                              : ReasonName(d.reason));
   } else {
-    // the game is hidden, but not because the player left it: no text
-    // (cardlabel)
+    // the game is hidden, but not because the player left it (cardlabel)
     snprintf(line, sizeof(line), "follow-window: blank card (%s)",
              ReasonName(d.reason));
   }
@@ -384,7 +400,6 @@ void Destroy(void* data) {
   LogCost(f);
   {
     obs_enter_graphics();
-    f->card.Release();
     if (f->texrender) {
       gs_texrender_destroy(f->texrender);
     }
@@ -464,10 +479,11 @@ void Render(void* data, gs_effect_t* effect) {
   const uint32_t cy = ovi.base_height;
 
   // rule 8: no read before this frame's acquire (just retargeted, or the
-  // source was hidden at the tick) is not ready: the blank card
+  // source was hidden at the tick) is not ready: the card
   if (!f->have_pre) {
+    f->hold = HoldState();
     f->brb_frames++;
-    f->card.Draw(cx, cy, false);
+    tabbed_out_card::Draw(cx, cy);
     Notify(f, false, Reason::kUnknown);
     return;
   }
@@ -486,6 +502,8 @@ void Render(void* data, gs_effect_t* effect) {
   in.pre_ns = f->pre_ns;
   in.now_ns = os_gettime_ns();
   GuardDecision d = Decide(in, f->settle);
+  d.hold_last_game = HoldLastGame(d, now.snap.target, f->hold) &&
+                     f->client_texture != nullptr;
   LogDecision(f, d, now);
 
   obs_source_t* target = obs_filter_get_target(f->self);
@@ -498,19 +516,35 @@ void Render(void* data, gs_effect_t* effect) {
                          (uint32_t)d.crop.bottom <= mh;
   gs_texture_t* monitor = crop_fits ? RenderMonitor(f, mw, mh) : nullptr;
   gs_texture_t* client = monitor ? CopyClient(f, monitor, d.crop) : nullptr;
-  if (!client) {
+  const Shown shown =
+      ShownFor(d, client != nullptr, f->client_texture != nullptr);
+  if (shown == Shown::kCard) {
     f->brb_frames++;
-    // "Tabbed out" only when the player left the game (cardlabel)
-    f->card.Draw(cx, cy, ShownFor(d, false) == Shown::kTabbedOutCard);
+    // plain black for every reason, no text (nocard)
+    tabbed_out_card::Draw(cx, cy);
     // a game decision that could not be drawn is a capture mismatch
     Notify(f, false, d.show_game ? Reason::kCaptureMismatch : d.reason);
     return;
   }
 
-  f->game_frames++;
-  Notify(f, true, d.reason);
-  Placement p = PlaceCrop(d.crop.width(), d.crop.height(), mw, mh, cx, cy,
-                          f->stretch.load());
+  Placement p;
+  if (shown == Shown::kHeldGame) {
+    // the desktop hears what it did before: the game isn't drawn live
+    f->held_frames++;
+    client = f->client_texture;
+    p = PlaceCrop(f->held_crop.width(), f->held_crop.height(), f->held_mw,
+                  f->held_mh, cx, cy, f->stretch.load());
+    Notify(f, false, d.reason);
+  } else {
+    f->game_frames++;
+    Notify(f, true, d.reason);
+    p = PlaceCrop(d.crop.width(), d.crop.height(), mw, mh, cx, cy,
+                  f->stretch.load());
+    f->held_crop = d.crop;
+    f->held_mw = mw;
+    f->held_mh = mh;
+    GameDrawn(now.snap.target, f->hold);
+  }
   gs_effect_t* def = obs_get_base_effect(OBS_EFFECT_DEFAULT);
   gs_eparam_t* image = gs_effect_get_param_by_name(def, "image");
 

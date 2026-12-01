@@ -33,7 +33,7 @@ private:
 
   void UpdateImagePosition();
 
-  // the "Tabbed out" card (tabbed_out_card.h) instead of an image
+  // the plain black card (tabbed_out_card.h) instead of an image
   void UseCard();
   void ReplaceSource(obs_source_t* source);
   struct Swap {
