@@ -57,6 +57,7 @@ target_sources(
           game-capture-file-init.c
           game-capture.c
           hook-profile.h
+          hook-share.h
           hook-signer.c
           hook-signer.h
           load-graphics-offsets.c

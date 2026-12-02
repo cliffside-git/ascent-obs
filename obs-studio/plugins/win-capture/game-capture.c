@@ -23,6 +23,7 @@
 #include "app-helpers.h"
 #include "audio-helpers.h"
 #include "nt-stuff.h"
+#include "hook-share.h" // ASCENT_EDIT: OBS hook sharing
 
 #if defined(_WIN32) || defined(_WIN64) //WINDOWS
 #include <windows.h>
@@ -239,6 +240,25 @@ struct game_capture {
 	/* the process the three fields above belong to */
 	DWORD hook_state_pid;
 	// ASCENT_EDIT_END: OBS hook flavour
+	// ASCENT_EDIT_START: OBS hook sharing
+	/* Another app (a real OBS, Streamlabs) already keeps OBS's hook alive
+	 * in this game: we read its capture and never signal the hook. */
+	bool hook_shared;
+	/* when this process's hook was first found owned by another app */
+	uint64_t share_started_ts;
+	/* hook_info->map_id of the capture we opened, and its section name */
+	uint32_t seen_map_id;
+	wchar_t capture_map_name[64];
+	/* a newer capture id, and when we first saw it */
+	struct hook_share_switch share_switch;
+	/* when that section was first seen gone (the hook stopped capturing) */
+	uint64_t capture_lost_ts;
+	uint64_t last_share_check_ts;
+	uint64_t last_takeover_ts;
+	/* our own frame interval: the shared hook copies at the faster rate */
+	uint64_t own_frame_interval;
+	bool logged_interval_lowered;
+	// ASCENT_EDIT_END: OBS hook sharing
 
 	union {
 		struct {
@@ -466,11 +486,24 @@ static void stop_capture_with_error(struct game_capture *gc, const char *error)
 
 	// TODO: do we really need this? (need to change sht->shm)
 	// ASCENT_EDIT_START: OBS hook flavour
+	// ASCENT_EDIT: OBS hook sharing (never, see hook_share_signals_stop)
+	if (gc->hook_stop && hook_share_signals_stop(is_obs_flavor(gc)))
+		SetEvent(gc->hook_stop);
 	if (is_obs_flavor(gc)) {
-		/* upstream's plugin stops the hook here; without it the hook
-		 * keeps copying frames until its 5 s keep-alive check */
-		if (gc->hook_stop)
-			SetEvent(gc->hook_stop);
+		// ASCENT_EDIT_START: OBS hook sharing
+		/* Upstream's plugin signals the hook's stop event here. A real
+		 * OBS may be capturing through the same hook (it started before
+		 * us, or joined while we recorded), and a stop would end its
+		 * capture too: its game capture would go black until it hooks
+		 * again. So we only let go of our keep-alive below: with nobody
+		 * else holding one, the hook stops itself at its next 5 s
+		 * keep-alive check. */
+		gc->hook_shared = false;
+		gc->seen_map_id = 0;
+		gc->capture_map_name[0] = 0;
+		gc->capture_lost_ts = 0;
+		gc->last_takeover_ts = 0;
+		// ASCENT_EDIT_END: OBS hook sharing
 	} else if (gc->config.mode == CAPTURE_MODE_PROCESS &&
 		   gc->global_hook_info) {
 		gc->global_hook_info->ready_to_capture = false;
@@ -791,6 +824,7 @@ static void game_capture_update(void *data, obs_data_t *settings)
 		stop_capture(gc);
 		gc->hook_gave_up = false;
 		gc->inject_started_ts = 0;
+		gc->share_started_ts = 0; // ASCENT_EDIT: OBS hook sharing
 		gc->logged_waiting_for_window = false;
 		/* the other hook gets its own injection tries */
 		if (profile_changed)
@@ -1037,21 +1071,24 @@ static inline bool init_keepalive(struct game_capture *gc)
 		return false;
 	}
 
-	// ASCENT_EDIT_START: OBS hook flavour
+	// ASCENT_EDIT_START: OBS hook sharing
 	/* Someone else already keeps OBS's hook alive in this game: a real OBS
-	 * (or another app on upstream's protocol) is capturing it. One hook
-	 * would serve both and each side's restarts would restart the other's
-	 * capture, so back off and let the app use its fallback capture. */
-	if (is_obs_flavor(gc) && exists) {
-		warn("hook busy: another app is capturing process %lu with "
-		     "OBS's hook (%S exists); not sharing it",
-		     gc->process_id, new_name);
+	 * (or Streamlabs, or anything on upstream's protocol) is capturing it.
+	 * Share its capture read-only: hold no keep-alive, inject nothing and
+	 * signal nothing, so the other app's capture is untouched. If it lets
+	 * go of the hook, check_shared_capture takes the hook over. */
+	gc->hook_shared = is_obs_flavor(gc) && exists;
+	if (gc->hook_shared) {
 		close_handle(&gc->keepalive_mutex);
-		gc->hook_gave_up = true;
-		stop_capture_with_error(gc, "hook_busy_other_app");
-		return false;
+		if (!gc->share_started_ts) {
+			gc->share_started_ts = GetTickCount64();
+			info("hook shared: another app is capturing process %lu "
+			     "with OBS's hook (%S exists); reading its capture "
+			     "without signalling the hook",
+			     gc->process_id, new_name);
+		}
 	}
-	// ASCENT_EDIT_END: OBS hook flavour
+	// ASCENT_EDIT_END: OBS hook sharing
 
 	return true;
 }
@@ -1114,6 +1151,30 @@ static inline bool attempt_existing_hook(struct game_capture *gc)
 	return false;
 }
 
+// ASCENT_EDIT_START: OBS hook sharing
+/* One hook serves both apps, and it copies a frame at most once per
+ * hook_info->frame_interval, which the last app to set up a capture wrote.
+ * Ask only for a shorter interval: the other app then gets its frames more
+ * often than it asked, which it can't see, and never fewer. */
+static void lower_shared_frame_interval(struct game_capture *gc)
+{
+	if (!gc->global_hook_info)
+		return;
+	uint64_t current = gc->global_hook_info->frame_interval;
+	uint64_t wanted =
+		hook_share_frame_interval(current, gc->own_frame_interval);
+	if (wanted) {
+		gc->global_hook_info->frame_interval = wanted;
+		if (!gc->logged_interval_lowered) {
+			info("hook shared: frame interval %llu ns -> our %llu ns",
+			     (unsigned long long)current,
+			     (unsigned long long)gc->own_frame_interval);
+			gc->logged_interval_lowered = true;
+		}
+	}
+}
+// ASCENT_EDIT_END: OBS hook sharing
+
 static inline void reset_frame_interval(struct game_capture *gc)
 {
 	struct obs_video_info ovi;
@@ -1131,10 +1192,18 @@ static inline void reset_frame_interval(struct game_capture *gc)
 			interval /= 2;
 	}
 
+	// ASCENT_EDIT_START: OBS hook sharing
+	gc->own_frame_interval = interval;
+	if (gc->hook_shared) {
+		lower_shared_frame_interval(gc);
+		return;
+	}
+	// ASCENT_EDIT_END: OBS hook sharing
 	if (gc->global_hook_info) {
 		gc->global_hook_info->frame_interval = interval;
 	}
 }
+
 
 static inline bool init_hook_info(struct game_capture *gc)
 {
@@ -1163,6 +1232,15 @@ static inline bool init_hook_info(struct game_capture *gc)
 		}
 	}
 	// ASCENT_EDIT_END: OBS hook flavour
+
+	// ASCENT_EDIT_START: OBS hook sharing
+	/* The other app wrote its options when it set up its capture; changing
+	 * them (overlays, shared memory) would change its capture too. */
+	if (gc->hook_shared) {
+		reset_frame_interval(gc);
+		return true;
+	}
+	// ASCENT_EDIT_END: OBS hook sharing
 
 	if (gc->config.force_shmem) {
 		warn("init_hook_info: user is forcing shared memory "
@@ -1205,6 +1283,16 @@ static inline bool init_pipe(struct game_capture *gc)
 	//if (gc->config.mode != CAPTURE_MODE_PROCESS) {
 	//  return true;
 	//}
+
+	// ASCENT_EDIT_START: OBS hook sharing
+	/* The pipe's name is per game process and only one app can serve it.
+	 * Upstream's plugin gives up on a game whose pipe it can't create, so
+	 * a real OBS started while we held it kept its game capture black.
+	 * The hook only sends its log lines down the pipe, and connects to
+	 * whoever serves it at its next capture start. Leave it to OBS. */
+	if (is_obs_flavor(gc))
+		return true;
+	// ASCENT_EDIT_END: OBS hook sharing
 
 	char name[64];
 	hook_profile_pipe_name(gc->config.profile, gc->process_id, name,
@@ -1658,6 +1746,7 @@ static bool init_hook(struct game_capture *gc)
 		gc->hook_state_pid = gc->process_id;
 		gc->hook_gave_up = false;
 		gc->inject_started_ts = 0;
+		gc->share_started_ts = 0; // ASCENT_EDIT: OBS hook sharing
 		gc->logged_waiting_for_window = false;
 	}
 	if (gc->hook_gave_up) {
@@ -1670,6 +1759,28 @@ static bool init_hook(struct game_capture *gc)
 	if (!init_pipe(gc)) {
 		return false;
 	}
+	// ASCENT_EDIT_START: OBS hook sharing
+	if (gc->hook_shared) {
+		/* the other app injects and starts the hook; wait for it */
+		uint32_t timeout = gc->config.hook_load_timeout_ms
+					   ? gc->config.hook_load_timeout_ms
+					   : DEFAULT_HOOK_LOAD_TIMEOUT_MS;
+		HANDLE restart =
+			open_event_gc(gc, gc->config.profile->event_restart);
+		bool loaded = !!restart;
+		close_handle(&restart);
+		if (!loaded || !init_hook_info(gc)) {
+			if (GetTickCount64() - gc->share_started_ts > timeout) {
+				warn("hook never loaded: the other app's hook in "
+				     "process %lu didn't come up in %u ms",
+				     gc->process_id, timeout);
+				gc->hook_gave_up = true;
+				stop_capture_with_error(gc, "hook_never_loaded");
+			}
+			return false;
+		}
+	} else
+	// ASCENT_EDIT_END: OBS hook sharing
 	if (!attempt_existing_hook(gc)) {
 		// ASCENT_EDIT_START: OBS hook flavour
 		/* OBS's hook is signed by OBS, so an anti-cheat that refuses it
@@ -1711,7 +1822,9 @@ static bool init_hook(struct game_capture *gc)
 	if (!gc->was_ever_active) {
 	  info("!!!! hook is ready !!!!");
 	}
-	SetEvent(gc->hook_init);
+	// ASCENT_EDIT: OBS hook sharing (the other app started the hook)
+	if (!gc->hook_shared)
+		SetEvent(gc->hook_init);
 
 	gc->window = gc->next_window;
 	gc->next_window = NULL;
@@ -1942,6 +2055,10 @@ static inline bool init_data_map(struct game_capture *gc, HWND window)
 	gc->hook_data_map =
 		gc->is_app ? open_app_map(gc->app_sid, name)
 			   : OpenFileMappingW(GC_MAPPING_FLAGS, false, name);
+	// ASCENT_EDIT: OBS hook sharing (check_shared_capture watches it)
+	if (gc->hook_data_map)
+		wcscpy_s(gc->capture_map_name, _countof(gc->capture_map_name),
+			 name);
 	return !!gc->hook_data_map;
 }
 
@@ -2481,6 +2598,94 @@ static void check_foreground_window(struct game_capture *gc, float seconds)
 	}
 }
 
+// ASCENT_EDIT_START: OBS hook sharing
+static inline uint32_t hook_load_timeout(struct game_capture *gc)
+{
+	return gc->config.hook_load_timeout_ms ? gc->config.hook_load_timeout_ms
+					       : DEFAULT_HOOK_LOAD_TIMEOUT_MS;
+}
+
+/* The other app let go of the hook (it closed, or its game capture stopped
+ * or moved to another game), or never started a capture: keep the hook
+ * alive ourselves and ask it to capture again. No injection: the hook is
+ * already in the game. The other app, if it comes back, joins us the same
+ * way we joined it. */
+static void take_over_shared_hook(struct game_capture *gc, const char *why)
+{
+	wchar_t name[64];
+	swprintf(name, 64, L"%s%lu", gc->config.profile->keepalive,
+		 gc->process_id);
+	if (!gc->keepalive_mutex) {
+		gc->keepalive_mutex = gc->is_app
+					      ? create_app_mutex(gc->app_sid, name)
+					      : CreateMutexW(NULL, false, name);
+		if (!gc->keepalive_mutex && gc->is_app)
+			gc->keepalive_mutex = open_app_mutex(gc->app_sid, name);
+	}
+	gc->hook_shared = false;
+	/* our options again: the other app's were for its capture */
+	init_hook_info(gc);
+	if (!gc->hook_restart)
+		gc->hook_restart =
+			open_event_gc(gc, gc->config.profile->event_restart);
+	if (gc->hook_restart)
+		SetEvent(gc->hook_restart);
+	info("hook shared: %s; keeping process %lu's hook alive and asking it "
+	     "to capture again (keep-alive %s, restart %s)",
+	     why, gc->process_id, gc->keepalive_mutex ? "held" : "FAILED",
+	     gc->hook_restart ? "signalled" : "MISSING");
+	gc->last_takeover_ts = GetTickCount64();
+	gc->capture_lost_ts = 0;
+}
+
+/* Four times a second while OBS's hook is in use: keep the hook copying at
+ * our rate, and notice when the capture we read has stopped. The hook
+ * closes a capture's texture section when it stops it (another app's stop
+ * event, a lost keep-alive); a new capture gets a new id, which the tick
+ * opens. A section gone with no new id means nobody restarted the hook. */
+static void check_shared_capture(struct game_capture *gc)
+{
+	uint64_t now = GetTickCount64();
+	if (now - gc->last_share_check_ts < 250 || !gc->global_hook_info)
+		return;
+	gc->last_share_check_ts = now;
+	lower_shared_frame_interval(gc);
+
+	if (!gc->capturing) {
+		if (gc->hook_shared && gc->share_started_ts &&
+		    !gc->last_takeover_ts &&
+		    now - gc->share_started_ts > hook_load_timeout(gc))
+			take_over_shared_hook(
+				gc, "the other app started no capture");
+		return;
+	}
+	if (gc->global_hook_info->type != CAPTURE_TYPE_TEXTURE ||
+	    !gc->capture_map_name[0] ||
+	    gc->global_hook_info->map_id != gc->seen_map_id) {
+		gc->capture_lost_ts = 0;
+		return;
+	}
+	HANDLE map = gc->is_app ? open_app_map(gc->app_sid,
+					       gc->capture_map_name)
+				: OpenFileMappingW(FILE_MAP_READ, false,
+						   gc->capture_map_name);
+	bool section_exists = !!map;
+	close_handle(&map);
+	switch (hook_share_check_lost(&gc->capture_lost_ts, section_exists,
+				      gc->last_takeover_ts, now)) {
+	case HOOK_SHARE_LOST_NOTED:
+		info("hook %s: capture %u stopped",
+		     gc->hook_shared ? "shared" : "owned", gc->seen_map_id);
+		break;
+	case HOOK_SHARE_TAKE_OVER:
+		take_over_shared_hook(gc, "the hook stopped capturing");
+		break;
+	default:
+		break;
+	}
+}
+// ASCENT_EDIT_END: OBS hook sharing
+
 static void game_capture_tick(void *data, float seconds)
 {
 	struct game_capture *gc = data;
@@ -2590,16 +2795,62 @@ static void game_capture_tick(void *data, float seconds)
 		}
 	}
 
-	bool hook_ready = gc->hook_ready && object_signalled(gc->hook_ready);
-	bool hook_retry = gc->hook_ready && gc->need_to_retry > 0;
+	// ASCENT_EDIT_START: OBS hook sharing
+	bool hook_ready;
+	bool hook_retry;
+	if (is_obs_flavor(gc)) {
+		/* The hook's ready event resets for the first app that sees it,
+		 * so with two apps on one hook only one would learn of a new
+		 * capture. A real OBS waits on it, so we never do: the hook
+		 * publishes each capture's id in hook_info before it signals,
+		 * and a new id is a new capture. */
+		uint32_t map_id = gc->active && gc->global_hook_info
+					  ? gc->global_hook_info->map_id
+					  : 0;
+		/* The hook publishes a new capture before it has copied a
+		 * frame into it. While the old texture still shows a frame,
+		 * switch after a moment, not to a blank one. */
+		hook_ready = hook_share_open_capture(&gc->share_switch, map_id,
+						     gc->seen_map_id,
+						     gc->capturing,
+						     GetTickCount64());
+		hook_retry = gc->active && gc->global_hook_info &&
+			     gc->need_to_retry > 0;
+		if (hook_ready)
+			gc->seen_map_id = map_id;
+	} else {
+		hook_ready = gc->hook_ready && object_signalled(gc->hook_ready);
+		hook_retry = gc->hook_ready && gc->need_to_retry > 0;
+	}
+	// ASCENT_EDIT_END: OBS hook sharing
 	if (hook_ready || hook_retry) {
 		debug("capture initializing!");
+		// ASCENT_EDIT: OBS hook sharing (the id this capture opens)
+		uint32_t opening_map_id =
+			gc->global_hook_info ? gc->global_hook_info->map_id : 0;
 		enum capture_result result = init_capture_data(gc);
 		if (hook_ready && gc->need_to_retry == 0) {
 			info("capture initializing result: %d", result);
 		}
 		if (result == CAPTURE_SUCCESS) {
 			gc->capturing = start_capture(gc);
+			// ASCENT_EDIT_START: OBS hook sharing
+			if (gc->capturing && is_obs_flavor(gc)) {
+				gc->seen_map_id = opening_map_id;
+				gc->capture_lost_ts = 0;
+				if (gc->global_hook_info->type ==
+				    CAPTURE_TYPE_TEXTURE) {
+					/* the texture is open; holding the
+					 * section would hide it going away */
+					UnmapViewOfFile(gc->data);
+					gc->data = NULL;
+					close_handle(&gc->hook_data_map);
+				}
+				info("hook %s: capture %u open (%ux%u)",
+				     gc->hook_shared ? "shared" : "owned",
+				     opening_map_id, gc->cx, gc->cy);
+			}
+			// ASCENT_EDIT_END: OBS hook sharing
 			if (gc->capturing) {
 				obs_source_update_capture(
 					gc->source, true,
@@ -2688,6 +2939,9 @@ static void game_capture_tick(void *data, float seconds)
 			}
 		}
 	} else {
+		// ASCENT_EDIT: OBS hook sharing
+		if (is_obs_flavor(gc) && capture_valid(gc))
+			check_shared_capture(gc);
 		if (!capture_valid(gc)) {
 			info("capture window no longer exists, "
 			     "terminating capture");

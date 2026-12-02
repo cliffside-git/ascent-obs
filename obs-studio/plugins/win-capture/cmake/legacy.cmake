@@ -30,6 +30,7 @@ target_sources(
           game-capture.c
           game-capture-file-init.c
           hook-profile.h
+          hook-share.h
           hook-signer.c
           hook-signer.h
           obs-hook-info.h
