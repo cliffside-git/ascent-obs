@@ -53,7 +53,11 @@ enum Commands {
   STOP_REPLAY_CAPTURE,
   TOBII_GAZE,
   SET_BRB,
-  SPLIT_VIDEO
+  SPLIT_VIDEO,
+  // {"monitor": <the START monitor payload, follow_window + brb_when_unfocused
+  // + DXGI>}: a running window capture moves to a follow-window monitor source
+  // in the same output (no new file). Answered by SOURCE_SWAPPED. 1.3.8+
+  SWAP_TO_FOLLOW_WINDOW
 };
 
 namespace recorderType {
@@ -143,7 +147,11 @@ enum Events {
   SWITCHABLE_DEVICE_DETECTED,
   OBS_WARNING,
   // {"access": int, "site": string[, "hresult": int]}, no identifier
-  WGC_BORDERLESS_ACCESS
+  WGC_BORDERLESS_ACCESS,
+  // {"ok": bool, "reason": string}: the answer to SWAP_TO_FOLLOW_WINDOW, with
+  // its identifier. ok: the follow-window source shows the game and the window
+  // source is gone. Not ok: nothing changed, window capture records on
+  SOURCE_SWAPPED
 };
 static_assert(WGC_BORDERLESS_ACCESS == 22,
               "mirrored in ascent-obs-comm codes.rs");
