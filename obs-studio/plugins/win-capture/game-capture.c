@@ -236,6 +236,8 @@ struct game_capture {
 	 * don't inject again until the flavour or the process changes */
 	bool hook_gave_up;
 	bool logged_waiting_for_window;
+	/* the process the three fields above belong to */
+	DWORD hook_state_pid;
 	// ASCENT_EDIT_END: OBS hook flavour
 
 	union {
@@ -686,7 +688,8 @@ static inline bool capture_needs_reset(struct game_capture_config *cfg1,
 	} else if (cfg1->process_id != cfg2->process_id) {
 		return true;
 	// ASCENT_EDIT_START: OBS hook flavour (never mix two protocols)
-	} else if (cfg1->profile != cfg2->profile) {
+	} else if (cfg1->profile != cfg2->profile ||
+		   cfg1->hook_load_timeout_ms != cfg2->hook_load_timeout_ms) {
 		return true;
 	// ASCENT_EDIT_END: OBS hook flavour
 	}
@@ -779,6 +782,22 @@ static void game_capture_update(void *data, obs_data_t *settings)
 		gc->activate_hook = !!window && !!*window;
 	}
 
+	// ASCENT_EDIT_START: OBS hook flavour
+	/* tear down with the profile the hook was started with: the two
+	 * flavours lay out hook_info differently and stop the hook differently */
+	bool profile_changed = cfg.profile != gc->config.profile;
+	if (!gc->initial_config && reset_capture) {
+		info("stop_capture: game_capture_update");
+		stop_capture(gc);
+		gc->hook_gave_up = false;
+		gc->inject_started_ts = 0;
+		gc->logged_waiting_for_window = false;
+		/* the other hook gets its own injection tries */
+		if (profile_changed)
+			gc->injection_retries = 0;
+	}
+	// ASCENT_EDIT_END: OBS hook flavour
+
 	bool force_shmem_internal = gc->force_shmem_internal;
 	free_config(&gc->config);
 	gc->config = cfg;
@@ -803,19 +822,9 @@ static void game_capture_update(void *data, obs_data_t *settings)
 		gc->process_id = cfg.process_id;
 	}
 
-	if (!gc->initial_config) {
-		if (reset_capture) {
-			info("stop_capture: game_capture_update");
-			stop_capture(gc);
-			// ASCENT_EDIT_START: OBS hook flavour
-			gc->hook_gave_up = false;
-			gc->inject_started_ts = 0;
-			gc->logged_waiting_for_window = false;
-			// ASCENT_EDIT_END: OBS hook flavour
-		}
-	} else {
+	// ASCENT_EDIT: OBS hook flavour (reset stop moved above the config swap)
+	if (gc->initial_config)
 		gc->initial_config = false;
-	}
 
 	/* Linked audio capture source stuff */
 	setup_audio_source(gc->source, &gc->audio_source,
@@ -1013,7 +1022,17 @@ static inline bool init_keepalive(struct game_capture *gc)
 				      ? create_app_mutex(gc->app_sid, new_name)
 				      : CreateMutexW(NULL, false, new_name);
 	DWORD error = GetLastError();
-	if (!gc->keepalive_mutex) {
+	// ASCENT_EDIT_START: OBS hook flavour
+	/* an app-container mutex is created without "open if exists", so an
+	 * existing one fails the create instead of returning it */
+	bool exists = gc->keepalive_mutex && error == ERROR_ALREADY_EXISTS;
+	if (!gc->keepalive_mutex && gc->is_app && is_obs_flavor(gc)) {
+		HANDLE other = open_app_mutex(gc->app_sid, new_name);
+		exists = !!other;
+		close_handle(&other);
+	}
+	// ASCENT_EDIT_END: OBS hook flavour
+	if (!gc->keepalive_mutex && !exists) {
 		warn("Failed to create keepalive mutex: %lu", error);
 		return false;
 	}
@@ -1023,7 +1042,7 @@ static inline bool init_keepalive(struct game_capture *gc)
 	 * (or another app on upstream's protocol) is capturing it. One hook
 	 * would serve both and each side's restarts would restart the other's
 	 * capture, so back off and let the app use its fallback capture. */
-	if (is_obs_flavor(gc) && error == ERROR_ALREADY_EXISTS) {
+	if (is_obs_flavor(gc) && exists) {
 		warn("hook busy: another app is capturing process %lu with "
 		     "OBS's hook (%S exists); not sharing it",
 		     gc->process_id, new_name);
@@ -1362,7 +1381,9 @@ extern char *get_profile_hook_path(const struct hook_profile *profile,
 				   bool b64);
 
 /* One line per injection try: which hook, whose signature, which helper. */
-static void log_hook_try(struct game_capture *gc, const char *hook_path,
+/* Logs this try. For the obs flavour returns false unless both files carry a
+ * valid signature from OBS: that flavour only ever injects OBS's own code. */
+static bool log_hook_try(struct game_capture *gc, const char *hook_path,
 			 const char *inject_path)
 {
 	char hook_signer[128], helper_signer[128], version[32];
@@ -1380,6 +1401,12 @@ static void log_hook_try(struct game_capture *gc, const char *hook_path,
 	     hook_valid ? "valid" : "NOT valid", inject_path, helper_signer,
 	     helper_valid ? "valid" : "NOT valid", gc->process_id,
 	     gc->thread_id);
+
+	if (!is_obs_flavor(gc))
+		return true;
+	return hook_valid && helper_valid &&
+	       strcmp(hook_signer, OBS_HOOK_SIGNER) == 0 &&
+	       strcmp(helper_signer, OBS_HOOK_SIGNER) == 0;
 }
 // ASCENT_EDIT_END: OBS hook flavour
 
@@ -1495,7 +1522,16 @@ static inline bool inject_hook(struct game_capture *gc)
 	// ASCENT_EDIT_END: Option C (WS5-01)
 
 	// ASCENT_EDIT_START: OBS hook flavour
-	log_hook_try(gc, hook_path, inject_path);
+	if (!log_hook_try(gc, hook_path, inject_path)) {
+		warn("not injecting: the obs-flavour hook or helper is not "
+		     "validly signed by \"%s\"",
+		     OBS_HOOK_SIGNER);
+		bfree(inject_path);
+		bfree(hook_path);
+		gc->hook_gave_up = true;
+		stop_capture_with_error(gc, "hook_signature_invalid");
+		return false;
+	}
 	// ASCENT_EDIT_END: OBS hook flavour
 
 	if (matching_architecture && !use_anticheat(gc)) {
@@ -1616,6 +1652,14 @@ static bool init_hook(struct game_capture *gc)
 		}
 	}
 	// ASCENT_EDIT_START: OBS hook flavour
+	/* window, fullscreen and hotkey modes move to another process without a
+	 * settings change: that process gets a fresh hook attempt */
+	if (gc->hook_state_pid != gc->process_id) {
+		gc->hook_state_pid = gc->process_id;
+		gc->hook_gave_up = false;
+		gc->inject_started_ts = 0;
+		gc->logged_waiting_for_window = false;
+	}
 	if (gc->hook_gave_up) {
 		return false;
 	}

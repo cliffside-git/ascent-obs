@@ -29,6 +29,10 @@ target_sources(
           duplicator-monitor-capture.c
           game-capture.c
           game-capture-file-init.c
+          hook-profile.h
+          hook-signer.c
+          hook-signer.h
+          obs-hook-info.h
           graphics-hook-info.h
           graphics-hook-ver.h
           hook-helpers.h

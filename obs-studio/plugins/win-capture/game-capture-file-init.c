@@ -75,8 +75,9 @@ static bool add_aap_perms(const wchar_t *dir)
 		goto fail;
 	}
 
-	ea.grfAccessPermissions = GENERIC_READ | GENERIC_WRITE |
-				  GENERIC_EXECUTE;
+	// ASCENT_EDIT: OBS hook flavour (other users read, never replace, the DLL
+	// we inject into games; upstream also granted GENERIC_WRITE here)
+	ea.grfAccessPermissions = GENERIC_READ | GENERIC_EXECUTE;
 
 	/* BUILTIN_USERS */
 	ConvertStringSidToSidW(L"S-1-5-32-545", &bu_sid);
@@ -158,22 +159,42 @@ char *get_hook_path(bool b64)
 static bool programdata_obs64_hook_exists = false;
 static bool programdata_obs32_hook_exists = false;
 
+static bool files_equal(const wchar_t *a, const wchar_t *b);
+
 char *get_profile_hook_path(const struct hook_profile *profile, bool b64)
 {
 	if (profile->flavor != HOOK_FLAVOR_OBS)
 		return get_hook_path(b64);
 
-	if ((b64 && programdata_obs64_hook_exists) ||
-	    (!b64 && programdata_obs32_hook_exists)) {
+	char *module =
+		obs_module_file(b64 ? profile->hook_dll64 : profile->hook_dll32);
+
+	if (module && ((b64 && programdata_obs64_hook_exists) ||
+		       (!b64 && programdata_obs32_hook_exists))) {
 		wchar_t path[MAX_PATH];
-		char *path_utf8 = NULL;
+		wchar_t *module_w = NULL;
+		bool same = false;
 		get_programdata_path(path, OBS_HOOK_PROGRAMDATA_DIR);
 		make_filename(path, L"graphics-hook", L".dll");
-		os_wcs_to_utf8_ptr(path, 0, &path_utf8);
-		return path_utf8;
+		/* checked again at every injection: the copy sits in a shared
+		 * folder, so make sure it is still OBS's file before a game
+		 * loads it */
+		if (os_utf8_to_wcs_ptr(module, 0, &module_w))
+			same = files_equal(path, module_w);
+		bfree(module_w);
+		if (same) {
+			char *path_utf8 = NULL;
+			os_wcs_to_utf8_ptr(path, 0, &path_utf8);
+			bfree(module);
+			return path_utf8;
+		}
+		blog(LOG_WARNING,
+		     "[game-capture] ProgramData copy of OBS's hook no longer "
+		     "matches %s; using the module folder copy",
+		     module);
 	}
 
-	return obs_module_file(b64 ? profile->hook_dll64 : profile->hook_dll32);
+	return module;
 }
 
 static bool files_equal(const wchar_t *a, const wchar_t *b)
@@ -232,14 +253,16 @@ static bool update_obs_hook_file(bool b64)
 	StringCbCopyW(dst, sizeof(dst), dir);
 	make_filename(dst, L"graphics-hook", L".dll");
 
+	/* every start, also when the copy is already current: app-container
+	 * (UWP) games can only load the hook if their group may read it. Fails
+	 * harmlessly when another account created the folder. */
+	CreateDirectoryW(dir, NULL);
+	add_aap_perms(dir);
+
 	if (file_exists(dst) && files_equal(src, dst)) {
 		ok = true;
 		goto done;
 	}
-
-	CreateDirectoryW(dir, NULL);
-	if (has_elevation())
-		add_aap_perms(dir);
 
 	/* fails while a game still holds an older copy: then this session
 	 * loads OBS's hook from the module folder instead */

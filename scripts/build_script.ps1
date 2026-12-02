@@ -386,6 +386,11 @@ foreach ($file in $ObsHookFiles) {
 $ObsHookText = Join-Path $ObsStudioDir "plugins\win-capture\obs-hook"
 Copy-BuildFile (Join-Path $ObsHookText "SOURCE.txt") "data\obs-plugins\win-capture\obs"
 Copy-BuildFile (Join-Path $ObsStudioDir "COPYING") "data\obs-plugins\win-capture\obs" "OBS-LICENSE.txt"
+# Check what was packaged, not only the cache: a locked or stale file in the
+# target folder fails the build here instead of shipping.
+if (-not $DryRun) {
+    & $FetchObsHook -Destination (Join-Path $TargetPath "data\obs-plugins\win-capture\obs") -VerifyOnly
+}
 
 # =======================================================
 # Data: ascent-input-overlay (rounded-rect SDF effect)

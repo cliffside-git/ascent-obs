@@ -17,6 +17,9 @@
 
 struct signer_entry {
 	char path[MAX_PATH];
+	/* the file as it was when checked: a replaced file is checked again */
+	uint64_t size;
+	uint64_t write_time;
 	char signer[128];
 	bool valid;
 };
@@ -103,20 +106,33 @@ void hook_file_signer(const char *path, char *signer, size_t signer_len,
 	if (!path || !*path)
 		return;
 
+	wchar_t *wpath = NULL;
+	if (!os_utf8_to_wcs_ptr(path, 0, &wpath))
+		return;
+	WIN32_FILE_ATTRIBUTE_DATA attr = {0};
+	if (!GetFileAttributesExW(wpath, GetFileExInfoStandard, &attr)) {
+		bfree(wpath);
+		return;
+	}
+	uint64_t size = ((uint64_t)attr.nFileSizeHigh << 32) |
+			attr.nFileSizeLow;
+	uint64_t write_time =
+		((uint64_t)attr.ftLastWriteTime.dwHighDateTime << 32) |
+		attr.ftLastWriteTime.dwLowDateTime;
+
 	AcquireSRWLockShared(&cache_lock);
 	for (size_t i = 0; i < CACHE_SIZE; i++) {
-		if (strcmp(cache[i].path, path) == 0) {
+		if (strcmp(cache[i].path, path) == 0 &&
+		    cache[i].size == size &&
+		    cache[i].write_time == write_time) {
 			strncpy(signer, cache[i].signer, signer_len - 1);
 			*valid = cache[i].valid;
 			ReleaseSRWLockShared(&cache_lock);
+			bfree(wpath);
 			return;
 		}
 	}
 	ReleaseSRWLockShared(&cache_lock);
-
-	wchar_t *wpath = NULL;
-	if (!os_utf8_to_wcs_ptr(path, 0, &wpath))
-		return;
 
 	char name[128];
 	if (read_signer(wpath, name, sizeof(name))) {
@@ -129,6 +145,8 @@ void hook_file_signer(const char *path, char *signer, size_t signer_len,
 		AcquireSRWLockExclusive(&cache_lock);
 		struct signer_entry *e = &cache[cache_next++ % CACHE_SIZE];
 		strcpy(e->path, path);
+		e->size = size;
+		e->write_time = write_time;
 		strncpy(e->signer, signer, sizeof(e->signer) - 1);
 		e->signer[sizeof(e->signer) - 1] = 0;
 		e->valid = *valid;
