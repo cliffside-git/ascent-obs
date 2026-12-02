@@ -355,44 +355,6 @@ foreach ($file in $WinCaptureFiles) {
 }
 
 # =======================================================
-# 11b. OBS's own signed hook (OBS mode, hook_flavor "obs")
-# =======================================================
-# Six files from the official OBS Studio release, unmodified and signed by
-# "OBS Project, LLC", in data/obs-plugins/win-capture/obs/. fetch_obs_hook.ps1
-# downloads them once into .deps and checks the zip hash, every file hash and
-# OBS's signature. Never sign, patch or rebuild these files.
-Write-Host "`n--- Data: win-capture/obs (OBS's signed hook) ---"
-
-$ObsHookCache = Join-Path $ObsStudioDir ".deps\obs-hook"
-$ObsHookFiles = @(
-    "graphics-hook32.dll"
-    "graphics-hook64.dll"
-    "inject-helper32.exe"
-    "inject-helper64.exe"
-    "get-graphics-offsets32.exe"
-    "get-graphics-offsets64.exe"
-)
-$FetchObsHook = Join-Path $PSScriptRoot "fetch_obs_hook.ps1"
-if (-not $DryRun) {
-    if (Test-Path (Join-Path $ObsHookCache "graphics-hook64.dll")) {
-        & $FetchObsHook -Destination $ObsHookCache -VerifyOnly
-    } else {
-        & $FetchObsHook -Destination $ObsHookCache
-    }
-}
-foreach ($file in $ObsHookFiles) {
-    Copy-BuildFile (Join-Path $ObsHookCache $file) "data\obs-plugins\win-capture\obs"
-}
-$ObsHookText = Join-Path $ObsStudioDir "plugins\win-capture\obs-hook"
-Copy-BuildFile (Join-Path $ObsHookText "SOURCE.txt") "data\obs-plugins\win-capture\obs"
-Copy-BuildFile (Join-Path $ObsStudioDir "COPYING") "data\obs-plugins\win-capture\obs" "OBS-LICENSE.txt"
-# Check what was packaged, not only the cache: a locked or stale file in the
-# target folder fails the build here instead of shipping.
-if (-not $DryRun) {
-    & $FetchObsHook -Destination (Join-Path $TargetPath "data\obs-plugins\win-capture\obs") -VerifyOnly
-}
-
-# =======================================================
 # Data: ascent-input-overlay (rounded-rect SDF effect)
 # =======================================================
 Write-Host "`n--- Data: ascent-input-overlay ---"
