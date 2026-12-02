@@ -349,6 +349,7 @@ xcopy /Y  $(TargetPath) $(SolutionDir)runtime\bin\64bit</Command>
     <ClInclude Include="obs_control\commands\command_stop_replay_capture.h" />
     <ClInclude Include="obs_control\commands\command_update_tobii_gaze.h" />
     <ClInclude Include="obs_control\commands\command_split_video.h" />
+    <ClInclude Include="obs_control\commands\command_swap_to_follow_window.h" />
     <ClInclude Include="obs_control\obs_audio.h" />
     <ClInclude Include="obs_control\obs_audio_process_capture.h" />
     <ClInclude Include="obs_control\obs_audio_source_control.h" />
@@ -394,6 +395,7 @@ xcopy /Y  $(TargetPath) $(SolutionDir)runtime\bin\64bit</Command>
     <ClCompile Include="obs_control\commands\command_set_brb.cpp" />
     <ClCompile Include="obs_control\commands\command_set_volume.cpp" />
     <ClCompile Include="obs_control\commands\command_split_video.cpp" />
+    <ClCompile Include="obs_control\commands\command_swap_to_follow_window.cpp" />
     <ClCompile Include="obs_control\commands\command_start.cpp" />
     <ClCompile Include="obs_control\commands\command_start_replay_capture.cpp" />
     <ClCompile Include="obs_control\commands\command_stop.cpp" />

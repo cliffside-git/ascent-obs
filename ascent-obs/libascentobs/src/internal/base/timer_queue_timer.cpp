@@ -48,6 +48,18 @@ bool TimerQueueTimer::Start(unsigned long interval) {
 }
 
 //------------------------------------------------------------------------------
+bool TimerQueueTimer::StopAndWait() {
+  if (nullptr == timer_) {
+    return false;
+  }
+
+  // INVALID_HANDLE_VALUE: returns once every running callback has returned
+  DeleteTimerQueueTimer(NULL, timer_, INVALID_HANDLE_VALUE);
+  timer_ = nullptr;
+  return true;
+}
+
+//------------------------------------------------------------------------------
 bool TimerQueueTimer::Stop() {
   if (nullptr == timer_) {
     return false;

@@ -215,6 +215,42 @@ MonitorPrimaryStart DecideMonitorPrimaryStart(bool requested,
                                               bool current_mode,
                                               bool has_retained_source,
                                               bool output_active);
+
+// SWAP_TO_FOLLOW_WINDOW (keepgame part 4): a running window capture moves to
+// a follow-window monitor source inside the same output. The new source joins
+// the scene under the window source and the window source stays on top until
+// the guard's first report that shows the game; only then is the window
+// source removed. So no frame comes from an unguarded or settling monitor,
+// and the file has no gap.
+enum class SourceSwap {
+  kProceed,
+  kNotActive,         // nothing is recording: the next START decides
+  kNoWindowSource,    // only a window capture is swapped
+  kHasMonitorSource,  // already on (or joining) a monitor source
+  kHasGameSource,     // game capture is not swapped
+  kPending,           // a swap is already waiting for the guard
+  kNotFollowWindow,   // the payload must ask for a guarded (DXGI,
+                      // follow_window, brb_when_unfocused) monitor source
+};
+
+struct SourceSwapFacts {
+  bool output_active = false;
+  bool has_window = false;
+  bool has_monitor = false;
+  bool has_game = false;
+  bool pending = false;
+};
+
+SourceSwap DecideSourceSwap(const SourceSwapFacts& facts,
+                            const MonitorConfig& requested);
+const char* SourceSwapReason(SourceSwap swap);
+
+// How long a swap may wait for the guard to show the game before it gives up
+// and leaves the window capture as it was (checked once a second).
+const unsigned long kSourceSwapTimeoutMs = 15000;
+
+// SOURCE_SWAPPED payload: {"ok": bool, "reason": string}
+void FillSourceSwappedEvent(obs_data_t* out, bool ok, const char* reason);
 };
 
 namespace settings {

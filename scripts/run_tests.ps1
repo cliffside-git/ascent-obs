@@ -36,6 +36,8 @@ $Includes = @(
     $SrcDir,
     (Join-Path $LibDir "public"),
     (Join-Path $ObsSourceDir "libobs"),
+    # hook-profile.h and the hook protocol headers (hook_profile_test)
+    (Join-Path $ObsSourceDir "plugins\win-capture"),
     (Join-Path $BuildDir "config"),
     (Join-Path $BuildDir "libobs")
 ) | ForEach-Object { "/I`"$_`"" }
@@ -57,7 +59,7 @@ foreach ($Test in Get-ChildItem $TestsDir -Filter *_test.cpp) {
     $Cl = "cl /nologo /EHsc /std:c++17 /W4 /wd4127 /wd4201 /DUNICODE /D_UNICODE " +
           "/D_CRT_SECURE_NO_WARNINGS /D_HAVE_OBSCONFIG_H $($Includes -join ' ') " +
           "`"$($Test.FullName)`" $($Sources -join ' ') /Fo`"$OutDir\\`" /Fe`"$Exe`" " +
-          "/link /LIBPATH:`"$BuildDir\libobs\$Configuration`" obs.lib user32.lib gdi32.lib"
+          "/link /LIBPATH:`"$BuildDir\libobs\$Configuration`" obs.lib user32.lib gdi32.lib shell32.lib"
     cmd /c "`"$VcVars`" >nul && $Cl"
     if ($LASTEXITCODE -ne 0) {
         Write-Host "build failed: $($Test.Name)" -ForegroundColor Red
