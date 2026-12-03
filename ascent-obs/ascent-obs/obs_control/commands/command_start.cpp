@@ -106,8 +106,6 @@ bool obs_control::CommandStart::InitializeOBS(OBSData& data, OBSData& error_resu
   // audio settings
   SET_OBS_DATA(audio_settings, obs_data_get_obj(data, kSettingsAudio));
   __super::obs_->InitAudioSources(audio_settings); // TBD
-  // a browser game started on BRB (its tab hidden) is silent from the start
-  __super::obs_->ApplyStartWindowViewAudio();
 
   return true;
 }

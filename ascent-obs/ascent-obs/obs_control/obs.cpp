@@ -1504,8 +1504,16 @@ bool OBS::InitWindowSource(OBSData& window_setting, OBSData& error_result) {
 
   if (result) {
     window_source_ = std::move(window_source);
-    // a browser game whose tab is already hidden starts on BRB
+    // a browser game whose tab is already hidden starts on BRB, and silent:
+    // START sets up the audio sources before the scene, so they exist here
     window_hidden_ = window_source_->view().hidden;
+    const settings::WindowView& start_view = window_source_->view();
+    if (start_view.mute_game_audio && audio_control()) {
+      int muted = audio_control()->SetProcessAudioMuted(
+          start_view.game_process.c_str(), true);
+      blog(LOG_INFO, "window view at start: mute '%s' (%d sources)",
+           start_view.game_process.c_str(), muted);
+    }
     if (window_hidden_ && !brb_source_.get()) {
       CREATE_OBS_DATA(brb_settings);
       if (!InitBRBSource(brb_settings, error_result)) {
@@ -1939,25 +1947,6 @@ void OBS::SetWindowView(OBSData& data) {
   blog(LOG_INFO, "window view: hidden=%d mute '%s'=%d (%d sources)",
        view.hidden, view.game_process.c_str(), view.mute_game_audio, muted);
   UpdateSourcesVisiblity(true, false);
-}
-
-//------------------------------------------------------------------------------
-void OBS::ApplyStartWindowViewAudio() {
-  settings::WindowView view;
-  {
-    libascentobs::CriticalSectionLock locker(sync_);
-    if (!window_source_.get()) {
-      return;
-    }
-    view = window_source_->view();
-  }
-  if (!view.mute_game_audio || !audio_control()) {
-    return;
-  }
-  int muted = audio_control()->SetProcessAudioMuted(view.game_process.c_str(),
-                                                    true);
-  blog(LOG_INFO, "window view at start: mute '%s' (%d sources)",
-       view.game_process.c_str(), muted);
 }
 
 //------------------------------------------------------------------------------

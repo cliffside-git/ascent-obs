@@ -109,9 +109,6 @@ public:
   // SET_WINDOW_VIEW (settings::ParseWindowView): crop the window capture,
   // show BRB instead of it while hidden, silence its game process meanwhile
   void SetWindowView(OBSData& data);
-  // START's window view silences from the first frame: called once the
-  // audio sources exist
-  void ApplyStartWindowViewAudio();
 
   void UpdateSourcesVisiblity(bool game_in_foreground, bool is_minimized);
 
