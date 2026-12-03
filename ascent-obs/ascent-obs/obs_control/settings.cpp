@@ -551,3 +551,48 @@ void FillBorderlessAccessMachineInfo(obs_data_t* out, int latest) {
 }
 
 }  // namespace settings
+
+//------------------------------------------------------------------------------
+const char settings::kSettingsWindowView[] = "view";
+
+namespace {
+// one crop edge: an integer in 0..kMaxWindowCropPixels, else 0
+int ParseCropEdge(obs_data_t* crop, const char* name) {
+  obs_data_item_t* item = obs_data_item_byname(crop, name);
+  if (!item) {
+    return 0;
+  }
+  int edge = 0;
+  if (obs_data_item_gettype(item) == OBS_DATA_NUMBER &&
+      obs_data_item_numtype(item) == OBS_DATA_NUM_INT) {
+    long long value = obs_data_item_get_int(item);
+    if (value >= 0 && value <= settings::kMaxWindowCropPixels) {
+      edge = (int)value;
+    } else {
+      blog(LOG_WARNING, "window view: crop %s %lld ignored", name, value);
+    }
+  }
+  obs_data_item_release(&item);
+  return edge;
+}
+}  // namespace
+
+settings::WindowView settings::ParseWindowView(obs_data_t* view) {
+  WindowView v;
+  if (!view) {
+    return v;
+  }
+  v.hidden = obs_data_get_bool(view, "hidden");
+  v.mute_game_audio = obs_data_get_bool(view, "mute_game_audio");
+  const char* game_process = obs_data_get_string(view, "game_process");
+  v.game_process = game_process ? game_process : "";
+  OBSDataAutoRelease crop = obs_data_get_obj(view, "crop");
+  if (crop) {
+    v.crop_left = ParseCropEdge(crop, "left");
+    v.crop_top = ParseCropEdge(crop, "top");
+    v.crop_right = ParseCropEdge(crop, "right");
+    v.crop_bottom = ParseCropEdge(crop, "bottom");
+    v.has_crop = v.crop_left || v.crop_top || v.crop_right || v.crop_bottom;
+  }
+  return v;
+}
