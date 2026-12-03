@@ -770,3 +770,25 @@ bool OBSAudioControl::IsAudioProcessAlreadyCaptured(const char* process_name) {
 
   return false;
 }
+
+//------------------------------------------------------------------------------
+int OBSAudioControl::SetProcessAudioMuted(const char* process_name,
+                                          bool muted) {
+  int matched = 0;
+  if (!process_name || !*process_name) {
+    return matched;
+  }
+  for (auto& iter : process_audio_sources_v2_) {
+    obs_source_t* audio_source = iter->audio_source();
+    if (!audio_source) {
+      continue;
+    }
+    OBSDataAutoRelease source_settings = obs_source_get_settings(audio_source);
+    auto audio_process_name = obs_data_get_string(source_settings, OPT_PROCESS);
+    if (audio_process_name && _stricmp(process_name, audio_process_name) == 0) {
+      iter->SetMute(muted);
+      matched++;
+    }
+  }
+  return matched;
+}

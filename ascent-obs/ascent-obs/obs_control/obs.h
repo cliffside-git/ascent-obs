@@ -106,6 +106,9 @@ public:
   // EVT_SOURCE_SWAPPED, at once when refused, else once the guard shows the
   // game or kSourceSwapTimeoutMs passes
   void SwapToFollowWindow(int identifier, OBSData& data);
+  // SET_WINDOW_VIEW (settings::ParseWindowView): crop the window capture,
+  // show BRB instead of it while hidden, silence its game process meanwhile
+  void SetWindowView(OBSData& data);
 
   void UpdateSourcesVisiblity(bool game_in_foreground, bool is_minimized);
 
@@ -382,6 +385,9 @@ private:
   bool monitor_brb_when_unfocused_ = false;
   // the BRB source was created by monitor-primary mode (not for a game)
   bool brb_from_monitor_primary_ = false;
+  // SET_WINDOW_VIEW hidden: the window shows something that must not be
+  // recorded (a browser's other tab), BRB instead
+  bool window_hidden_ = false;
 
   bool disable_shutdown_on_game_exit_ = false;
 

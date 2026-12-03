@@ -91,6 +91,10 @@ private:
 
   bool IsAudioProcessAlreadyCaptured(const char* process_name);
 
+  // mute or unmute the audio_capture_process2 sources of |process_name|
+  // (SET_WINDOW_VIEW); returns how many matched
+  int SetProcessAudioMuted(const char* process_name, bool muted);
+
 private:
   unsigned int active_tracks_ = settings::AudioTracksFlags::AudioTrack1;
 

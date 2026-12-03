@@ -159,6 +159,9 @@
     <ClInclude Include="obs_control\commands\command_swap_to_follow_window.h">
       <Filter>obs_control\Header Files\commands</Filter>
     </ClInclude>
+    <ClInclude Include="obs_control\commands\command_set_window_view.h">
+      <Filter>obs_control\Header Files\commands</Filter>
+    </ClInclude>
     <ClInclude Include="obs_control\scene\generic_obs_source.h">
       <Filter>obs_control\Header Files\scene</Filter>
     </ClInclude>
@@ -286,6 +289,9 @@
       <Filter>obs_control\Source Files\commands</Filter>
     </ClCompile>
     <ClCompile Include="obs_control\commands\command_swap_to_follow_window.cpp">
+      <Filter>obs_control\Source Files\commands</Filter>
+    </ClCompile>
+    <ClCompile Include="obs_control\commands\command_set_window_view.cpp">
       <Filter>obs_control\Source Files\commands</Filter>
     </ClCompile>
     <ClCompile Include="obs_control\obs_utils.cpp">
