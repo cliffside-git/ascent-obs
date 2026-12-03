@@ -21,11 +21,13 @@ int failures = 0;
     }                                                        \
   } while (0)
 
-void TestFirstCaptureOpensAtOnce() {
+void TestFirstCaptureOpensOnTheNextTick() {
   printf("first capture\n");
   hook_share_switch s{};
   CHECK(!hook_share_open_capture(&s, 0, 0, false, 1000));
-  CHECK(hook_share_open_capture(&s, 3, 0, false, 1000));
+  // the hook writes the id before the size and type: not on first sight
+  CHECK(!hook_share_open_capture(&s, 3, 0, false, 1000));
+  CHECK(hook_share_open_capture(&s, 3, 0, false, 1016));
 }
 
 void TestSameCaptureNeverReopens() {
@@ -80,8 +82,10 @@ void TestFrameIntervalOnlyShortens() {
   // OBS already asks for more frames than we need: leave it
   CHECK(hook_share_frame_interval(8333333, 16666666) == 0);
   CHECK(hook_share_frame_interval(16666666, 16666666) == 0);
-  // 0 means every frame: never slow that down
-  CHECK(hook_share_frame_interval(0, 16666666) == 0);
+  // none set yet (upstream OBS always writes one): ours
+  CHECK(hook_share_frame_interval(0, 16666666) == 16666666);
+  // we were first at 30 fps and OBS later asked for 60: never slow it down
+  CHECK(hook_share_frame_interval(16666666, 33333333) == 0);
   // we have no interval of our own yet
   CHECK(hook_share_frame_interval(33333333, 0) == 0);
 }
@@ -97,7 +101,7 @@ void TestStopNeverSignalsAnotherAppsHook() {
 }  // namespace
 
 int main() {
-  TestFirstCaptureOpensAtOnce();
+  TestFirstCaptureOpensOnTheNextTick();
   TestSameCaptureNeverReopens();
   TestNewCaptureWaitsWhileOldShows();
   TestLostCaptureTakesOverAfterGrace();

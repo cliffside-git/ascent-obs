@@ -1078,6 +1078,16 @@ static inline bool init_keepalive(struct game_capture *gc)
 	 * signal nothing, so the other app's capture is untouched. If it lets
 	 * go of the hook, check_shared_capture takes the hook over. */
 	gc->hook_shared = is_obs_flavor(gc) && exists;
+	if (is_obs_flavor(gc) && gc->is_app && !exists) {
+		/* Upstream OBS creates an app-container keep-alive without
+		 * "open if exists": if we held it first, a streamer's OBS
+		 * could never capture this game. Leave it to Ascent's hook. */
+		warn("hook busy: OBS's hook in app-container process %lu would "
+		     "lock a later OBS out of it",
+		     gc->process_id);
+		stop_capture_with_error(gc, "hook_busy_other_app");
+		return false;
+	}
 	if (gc->hook_shared) {
 		close_handle(&gc->keepalive_mutex);
 		if (!gc->share_started_ts) {
@@ -1166,7 +1176,7 @@ static void lower_shared_frame_interval(struct game_capture *gc)
 	if (wanted) {
 		gc->global_hook_info->frame_interval = wanted;
 		if (!gc->logged_interval_lowered) {
-			info("hook shared: frame interval %llu ns -> our %llu ns",
+			info("hook: frame interval %llu ns -> our %llu ns",
 			     (unsigned long long)current,
 			     (unsigned long long)gc->own_frame_interval);
 			gc->logged_interval_lowered = true;
@@ -1194,7 +1204,7 @@ static inline void reset_frame_interval(struct game_capture *gc)
 
 	// ASCENT_EDIT_START: OBS hook sharing
 	gc->own_frame_interval = interval;
-	if (gc->hook_shared) {
+	if (is_obs_flavor(gc)) {
 		lower_shared_frame_interval(gc);
 		return;
 	}
@@ -2630,10 +2640,18 @@ static void take_over_shared_hook(struct game_capture *gc, const char *why)
 			open_event_gc(gc, gc->config.profile->event_restart);
 	if (gc->hook_restart)
 		SetEvent(gc->hook_restart);
+	/* a hook whose first app died before signalling init still waits on
+	 * it; once past it, the hook never waits on it again */
+	if (!gc->hook_init)
+		gc->hook_init =
+			open_event_gc(gc, gc->config.profile->event_hook_init);
+	if (gc->hook_init)
+		SetEvent(gc->hook_init);
 	info("hook shared: %s; keeping process %lu's hook alive and asking it "
-	     "to capture again (keep-alive %s, restart %s)",
+	     "to capture again (keep-alive %s, restart %s, init %s)",
 	     why, gc->process_id, gc->keepalive_mutex ? "held" : "FAILED",
-	     gc->hook_restart ? "signalled" : "MISSING");
+	     gc->hook_restart ? "signalled" : "MISSING",
+	     gc->hook_init ? "signalled" : "MISSING");
 	gc->last_takeover_ts = GetTickCount64();
 	gc->capture_lost_ts = 0;
 }
@@ -2652,15 +2670,19 @@ static void check_shared_capture(struct game_capture *gc)
 	lower_shared_frame_interval(gc);
 
 	if (!gc->capturing) {
-		if (gc->hook_shared && gc->share_started_ts &&
-		    !gc->last_takeover_ts &&
-		    now - gc->share_started_ts > hook_load_timeout(gc))
+		uint64_t since = gc->last_takeover_ts ? gc->last_takeover_ts
+						      : gc->share_started_ts;
+		if ((gc->hook_shared || gc->last_takeover_ts) && since &&
+		    now - since > hook_load_timeout(gc))
 			take_over_shared_hook(
-				gc, "the other app started no capture");
+				gc, gc->last_takeover_ts
+					    ? "still no capture after taking over"
+					    : "the other app started no capture");
 		return;
 	}
-	if (gc->global_hook_info->type != CAPTURE_TYPE_TEXTURE ||
-	    !gc->capture_map_name[0] ||
+	/* both capture types: we hold no handle to the section, only (for
+	 * shared memory) a view, which keeps the section but not its name */
+	if (!gc->capture_map_name[0] ||
 	    gc->global_hook_info->map_id != gc->seen_map_id) {
 		gc->capture_lost_ts = 0;
 		return;
@@ -2844,8 +2866,12 @@ static void game_capture_tick(void *data, float seconds)
 					 * section would hide it going away */
 					UnmapViewOfFile(gc->data);
 					gc->data = NULL;
-					close_handle(&gc->hook_data_map);
 				}
+				/* our handle would keep the section's name
+				 * after the hook let go of it; a view of
+				 * shared memory keeps the section, not its
+				 * name */
+				close_handle(&gc->hook_data_map);
 				info("hook %s: capture %u open (%ux%u)",
 				     gc->hook_shared ? "shared" : "owned",
 				     opening_map_id, gc->cx, gc->cy);

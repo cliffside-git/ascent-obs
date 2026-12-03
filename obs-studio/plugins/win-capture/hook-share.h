@@ -23,7 +23,9 @@ struct hook_share_switch {
 };
 
 /* Whether to open the hook's current capture `map_id` now. `seen_map_id`:
- * the capture we last opened. `capturing`: we show a frame from it. */
+ * the capture we last opened. `capturing`: we show a frame from it.
+ * A new id is opened no sooner than the tick after it was first seen: the
+ * hook writes the id before the capture's size and type. */
 static inline bool hook_share_open_capture(struct hook_share_switch *s,
 					   uint32_t map_id,
 					   uint32_t seen_map_id,
@@ -31,12 +33,13 @@ static inline bool hook_share_open_capture(struct hook_share_switch *s,
 {
 	if (!map_id || map_id == seen_map_id)
 		return false;
-	if (!capturing)
-		return true;
 	if (s->pending_map_id != map_id) {
 		s->pending_map_id = map_id;
 		s->pending_ts = now;
+		return false;
 	}
+	if (!capturing)
+		return true;
 	return now - s->pending_ts >= HOOK_SHARE_SWITCH_DELAY_MS;
 }
 
@@ -70,12 +73,14 @@ hook_share_check_lost(uint64_t *lost_ts, bool section_exists,
 	return HOOK_SHARE_WAIT;
 }
 
-/* The frame interval to write into the shared hook_info, or 0 to leave it:
- * only ever a shorter one than `current` (0 = every frame). */
+/* The frame interval to write into hook_info, or 0 to leave it: ours when
+ * none is set yet (0: upstream OBS always writes one), otherwise only a
+ * shorter one than `current`, so neither app ever gets fewer frames than
+ * it asked for. */
 static inline uint64_t hook_share_frame_interval(uint64_t current,
 						 uint64_t own)
 {
-	return own && current && current > own ? own : 0;
+	return own && (!current || current > own) ? own : 0;
 }
 
 /* Whether stopping our capture signals the hook's stop event. */
