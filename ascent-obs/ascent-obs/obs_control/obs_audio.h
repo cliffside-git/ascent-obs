@@ -92,10 +92,18 @@ private:
   bool IsAudioProcessAlreadyCaptured(const char* process_name);
 
   // mute or unmute the audio_capture_process2 sources of |process_name|
-  // (SET_WINDOW_VIEW); returns how many matched
+  // (SET_WINDOW_VIEW); returns how many matched. While muted the desktop
+  // (system audio) source is muted too: with "system audio" chosen it is
+  // what carries the browser's sound, and other tabs' sound with it.
   int SetProcessAudioMuted(const char* process_name, bool muted);
 
 private:
+  // SET_WINDOW_VIEW hidden: the desktop source stays muted whatever
+  // UpdateOuputDevices decides, until the view is shown again
+  bool view_muted_ = false;
+  // what UpdateOuputDevices last decided for the desktop source
+  bool desktop_muted_for_game_ = false;
+
   unsigned int active_tracks_ = settings::AudioTracksFlags::AudioTrack1;
 
   std::unique_ptr<OBSAudioProcess> audio_process_capture_control_;

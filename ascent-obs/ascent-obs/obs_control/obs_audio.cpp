@@ -455,8 +455,9 @@ void OBSAudioControl::UpdateOuputDevices(bool is_game_audio_capture) {
     audio_process_capture_control_->SetMute(!is_game_audio_capture);
   } 
 
+  desktop_muted_for_game_ = is_game_audio_capture;
   if (dekstop_volume_control_.get()) {
-    dekstop_volume_control_->SetMute(is_game_audio_capture);
+    dekstop_volume_control_->SetMute(is_game_audio_capture || view_muted_);
   }
 }
 
@@ -775,6 +776,10 @@ bool OBSAudioControl::IsAudioProcessAlreadyCaptured(const char* process_name) {
 int OBSAudioControl::SetProcessAudioMuted(const char* process_name,
                                           bool muted) {
   int matched = 0;
+  view_muted_ = muted;
+  if (dekstop_volume_control_.get()) {
+    dekstop_volume_control_->SetMute(muted || desktop_muted_for_game_);
+  }
   if (!process_name || !*process_name) {
     return matched;
   }

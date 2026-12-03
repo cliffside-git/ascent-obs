@@ -1942,6 +1942,25 @@ void OBS::SetWindowView(OBSData& data) {
 }
 
 //------------------------------------------------------------------------------
+void OBS::ApplyStartWindowViewAudio() {
+  settings::WindowView view;
+  {
+    libascentobs::CriticalSectionLock locker(sync_);
+    if (!window_source_.get()) {
+      return;
+    }
+    view = window_source_->view();
+  }
+  if (!view.mute_game_audio || !audio_control()) {
+    return;
+  }
+  int muted = audio_control()->SetProcessAudioMuted(view.game_process.c_str(),
+                                                    true);
+  blog(LOG_INFO, "window view at start: mute '%s' (%d sources)",
+       view.game_process.c_str(), muted);
+}
+
+//------------------------------------------------------------------------------
 void OBS::SendSourceSwapped(int identifier, bool ok, const char* reason) {
   if (!communications_) {
     return;
