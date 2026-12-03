@@ -103,6 +103,9 @@ private:
   bool view_muted_ = false;
   // what UpdateOuputDevices last decided for the desktop source
   bool desktop_muted_for_game_ = false;
+  // output-device sources (system audio, "output_audio_N") muted while
+  // hidden, with whether each was muted before, to put back when shown
+  std::unordered_map<std::string, bool> view_muted_outputs_;
 
   unsigned int active_tracks_ = settings::AudioTracksFlags::AudioTrack1;
 

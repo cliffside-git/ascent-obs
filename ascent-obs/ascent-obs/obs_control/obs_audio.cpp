@@ -780,6 +780,31 @@ int OBSAudioControl::SetProcessAudioMuted(const char* process_name,
   if (dekstop_volume_control_.get()) {
     dekstop_volume_control_->SetMute(muted || desktop_muted_for_game_);
   }
+  for (auto& iter : audio_sources_) {
+    if (iter.second == dekstop_volume_control_) {
+      continue;
+    }
+    obs_source_t* source = iter.second ? iter.second->audio_source() : nullptr;
+    if (!source || strcmp(obs_source_get_id(source), "wasapi_output_capture") != 0) {
+      continue;
+    }
+    if (muted) {
+      if (view_muted_outputs_.find(iter.first) == view_muted_outputs_.end()) {
+        view_muted_outputs_[iter.first] = obs_source_muted(source);
+      }
+      obs_source_set_muted(source, true);
+    } else {
+      auto before = view_muted_outputs_.find(iter.first);
+      if (before != view_muted_outputs_.end()) {
+        obs_source_set_muted(source, before->second);
+      }
+    }
+    blog(LOG_INFO, "window view: output '%s' muted=%d", iter.first.c_str(),
+         obs_source_muted(source));
+  }
+  if (!muted) {
+    view_muted_outputs_.clear();
+  }
   if (!process_name || !*process_name) {
     return matched;
   }
