@@ -35,6 +35,10 @@
 #include <util/windows/ComPtr.hpp>
 #include <util/windows/HRError.hpp>
 
+// ASCENT_EDIT_START: second duplication device on hybrid-GPU PCs
+#include "d3d11-duplicator-xadapter.hpp"
+// ASCENT_EDIT_END: second duplication device on hybrid-GPU PCs
+
 // #define DISASSEMBLE_SHADERS
 
 typedef HRESULT(WINAPI *pD3DCreateBlob)(_In_ SIZE_T Size,
@@ -802,10 +806,29 @@ struct gs_duplicator : gs_obj {
 	uint64_t frame_generation = 0;
 	int64_t last_present_qpc = 0;
 	// ASCENT_EDIT_END: frame provenance for follow-window capture
+	// ASCENT_EDIT_START: second duplication device on hybrid-GPU PCs
+	/* set when Windows refused duplication on the render device and a
+	 * device of its own duplicates instead: |duplicator| is that device's,
+	 * and |bridge| moves each frame to the render device */
+	std::unique_ptr<xadapter::Duplication> elsewhere;
+	std::unique_ptr<xadapter::Bridge> bridge;
+	/* the last copy across failed: the duplication restarts */
+	bool bridge_failing = false;
+
+	bool StartElsewhere(IDXGIOutput *output, HRESULT refused,
+			    const DXGI_FORMAT *formats, UINT format_count);
+	// ASCENT_EDIT_END: second duplication device on hybrid-GPU PCs
 
 	void Start();
 
-	inline void Release() { duplicator.Release(); }
+	// ASCENT_EDIT_START: second duplication device on hybrid-GPU PCs
+	inline void Release()
+	{
+		duplicator.Release();
+		bridge.reset();
+		elsewhere.reset();
+	}
+	// ASCENT_EDIT_END: second duplication device on hybrid-GPU PCs
 
 	gs_duplicator(gs_device_t *device, int monitor_idx);
 	~gs_duplicator();
