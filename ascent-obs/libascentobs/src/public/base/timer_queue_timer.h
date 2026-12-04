@@ -19,6 +19,9 @@ public:
 
   bool Start(unsigned long interval);
   bool Stop();
+  // Stop, and wait for a callback already running to return. Never from the
+  // timer's own callback, nor while holding a lock that callback takes.
+  bool StopAndWait();
 
 private:
   static void __stdcall WaitOrTimerCallback(void* parameter, unsigned char);

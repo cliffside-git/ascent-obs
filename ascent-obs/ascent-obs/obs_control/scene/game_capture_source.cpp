@@ -8,6 +8,8 @@ namespace {
   const char kSettingProcessId[] = "process_id";
   const char kSettingCompatibility[] = "compatibility"; // shared memory
   const char kSettingFlipType[] = "flip_type";
+  const char kSettingHookFlavor[] = "hook_flavor";
+  const char kSettingHookLoadTimeoutMs[] = "hook_load_timeout_ms";
 
   bool IsProcessExists(DWORD pid) {
     PROCESSENTRY32 pe32;
@@ -94,6 +96,10 @@ bool GameCaptureSource::Create(OBSData& data,
 
   flip_type_ = (obs_flip_type)obs_data_get_int(data, kSettingFlipType);
 
+  const char* hook_flavor = obs_data_get_string(data, kSettingHookFlavor);
+  hook_flavor_ = hook_flavor ? hook_flavor : "";
+  hook_load_timeout_ms_ = obs_data_get_int(data, kSettingHookLoadTimeoutMs);
+
   if (!IsProcessAlive()) {
     blog(LOG_ERROR,
       "Game capture source: invalid process %d (exit?)",
@@ -109,6 +115,7 @@ bool GameCaptureSource::Create(OBSData& data,
   obs_data_set_bool(game_settings, "in_foreground", true);
   obs_data_set_bool(game_settings, "capture_cursor", capture_game_cursor_);
   obs_data_set_bool(game_settings, "anti_cheat_hook", true);
+  ApplyHookSettings(game_settings);
 
   bool allow_transparency = obs_data_get_bool(data, settings::kAllowTransparency);
   obs_data_set_bool(game_settings, settings::kAllowTransparency, allow_transparency);
@@ -135,13 +142,14 @@ bool GameCaptureSource::Create(OBSData& data,
   SetVisible(/*foreground_ || visible*/ true);
 
   blog(LOG_INFO,
-    "Add Game source [process:%d, sli_compatibility:%d cursor:%d foreground:%d visible:%d (true) flip:%d]",
+    "Add Game source [process:%d, sli_compatibility:%d cursor:%d foreground:%d visible:%d (true) flip:%d hook:%s]",
     game_process_id_,
     compatibility_mode_,
     capture_game_cursor_,
     foreground_,
     visible,
-    flip_type_);
+    flip_type_,
+    hook_flavor_.empty() ? "default" : hook_flavor_.c_str());
 
   return true;
 }
@@ -193,6 +201,7 @@ void GameCaptureSource::SetForegroundState(bool in_foreground) {
     obs_data_set_bool(game_settings, "in_foreground", foreground_);
     obs_data_set_bool(game_settings, "capture_cursor", capture_game_cursor_);
     obs_data_set_bool(game_settings, "anti_cheat_hook", true);
+    ApplyHookSettings(game_settings);
 
     obs_source_update(source_->get_source(), game_settings);
     obs_data_release(game_settings);
@@ -217,10 +226,24 @@ void GameCaptureSource::SwitchToCompatibilityMode() {
   obs_data_set_bool(game_settings, "sli_compatibility", true);
   obs_data_set_bool(game_settings, "capture_cursor", capture_game_cursor_);
   obs_data_set_bool(game_settings, "anti_cheat_hook", true);
+  ApplyHookSettings(game_settings);
   obs_source_update(source_->get_source(), game_settings);
 
   compatibility_mode_ = true;
   obs_data_release(game_settings);
+}
+
+// Every settings update carries the flavour: the plugin stops capture when it
+// changes, so an update that left it out would fall back to our hook mid-game.
+void GameCaptureSource::ApplyHookSettings(obs_data_t* game_settings) {
+  if (!hook_flavor_.empty()) {
+    obs_data_set_string(game_settings, kSettingHookFlavor,
+                        hook_flavor_.c_str());
+  }
+  if (hook_load_timeout_ms_ > 0) {
+    obs_data_set_int(game_settings, kSettingHookLoadTimeoutMs,
+                     hook_load_timeout_ms_);
+  }
 }
 
 void GameCaptureSource::RefreshTransform() {

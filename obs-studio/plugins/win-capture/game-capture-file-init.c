@@ -8,6 +8,9 @@
 #include <util/platform.h>
 #include <util/c99defs.h>
 #include <util/base.h>
+#include <util/bmem.h>
+#include <stdio.h>
+#include "hook-profile.h"
 
 /* ------------------------------------------------------------------------- */
 /* helper funcs                                                              */
@@ -72,8 +75,9 @@ static bool add_aap_perms(const wchar_t *dir)
 		goto fail;
 	}
 
-	ea.grfAccessPermissions = GENERIC_READ | GENERIC_WRITE |
-				  GENERIC_EXECUTE;
+	// ASCENT_EDIT: OBS hook flavour (other users read, never replace, the DLL
+	// we inject into games; upstream also granted GENERIC_WRITE here)
+	ea.grfAccessPermissions = GENERIC_READ | GENERIC_EXECUTE;
 
 	/* BUILTIN_USERS */
 	ConvertStringSidToSidW(L"S-1-5-32-545", &bu_sid);
@@ -115,23 +119,6 @@ static inline bool file_exists(const wchar_t *path)
 	return true;
 }
 
-static LSTATUS get_reg(HKEY hkey, LPCWSTR sub_key, LPCWSTR value_name, bool b64)
-{
-	HKEY key;
-	LSTATUS status;
-	DWORD flags = b64 ? KEY_WOW64_64KEY : KEY_WOW64_32KEY;
-	DWORD size = sizeof(DWORD);
-	DWORD val;
-
-	status = RegOpenKeyEx(hkey, sub_key, 0, KEY_READ | flags, &key);
-	if (status == ERROR_SUCCESS) {
-		status = RegQueryValueExW(key, value_name, NULL, NULL,
-					  (LPBYTE)&val, &size);
-		RegCloseKey(key);
-	}
-	return status;
-}
-
 #define get_programdata_path(path, subpath)                        \
 	do {                                                       \
 		SHGetFolderPathW(NULL, CSIDL_COMMON_APPDATA, NULL, \
@@ -150,184 +137,154 @@ static LSTATUS get_reg(HKEY hkey, LPCWSTR sub_key, LPCWSTR value_name, bool b64)
 /* ------------------------------------------------------------------------- */
 /* function to get the path to the hook                                      */
 
-static bool programdata64_hook_exists = false;
-static bool programdata32_hook_exists = false;
-
+// ASCENT_EDIT_START: OBS hook flavour
+/* Our own hook always loads from the module folder. (The upstream code here
+ * copied data/.../graphics-hookNN.dll into %ProgramData%\obs-studio-hook and
+ * registered OBS's Vulkan layer path. We never ship a file by that name at
+ * that place, so it never ran; it is removed so that OBS's own files, which
+ * now ship under obs/, can never be copied over a real OBS install's copy.) */
 char *get_hook_path(bool b64)
 {
-	wchar_t path[MAX_PATH];
-
-	get_programdata_path(path, L"ascent-obs-studio-hook\\");
-	make_filename(path, L"ascent-graphics-hook", L".dll");
-
-	if ((b64 && programdata64_hook_exists) ||
-	    (!b64 && programdata32_hook_exists)) {
-		char *path_utf8 = NULL;
-		os_wcs_to_utf8_ptr(path, 0, &path_utf8);
-		return path_utf8;
-	}
-
 	return obs_module_file(b64 ? "ascent-graphics-hook64.dll"
 				   : "ascent-graphics-hook32.dll");
 }
 
+/* OBS's unmodified hook is copied to a folder of our own, never OBS's
+ * obs-studio-hook folder. Loading it from ProgramData is what OBS does, lets
+ * sandboxed (AppContainer) games read it, and keeps the recorder library
+ * folder free of a DLL a game holds open, so library updates never fail on
+ * it. The copy keeps OBS's signature (Authenticode covers content, not path). */
+#define OBS_HOOK_PROGRAMDATA_DIR L"ascent-obs-hook\\"
+
+static bool programdata_obs64_hook_exists = false;
+static bool programdata_obs32_hook_exists = false;
+
+static bool files_equal(const wchar_t *a, const wchar_t *b);
+
+char *get_profile_hook_path(const struct hook_profile *profile, bool b64)
+{
+	if (profile->flavor != HOOK_FLAVOR_OBS)
+		return get_hook_path(b64);
+
+	char *module =
+		obs_module_file(b64 ? profile->hook_dll64 : profile->hook_dll32);
+
+	if (module && ((b64 && programdata_obs64_hook_exists) ||
+		       (!b64 && programdata_obs32_hook_exists))) {
+		wchar_t path[MAX_PATH];
+		wchar_t *module_w = NULL;
+		bool same = false;
+		get_programdata_path(path, OBS_HOOK_PROGRAMDATA_DIR);
+		make_filename(path, L"graphics-hook", L".dll");
+		/* checked again at every injection: the copy sits in a shared
+		 * folder, so make sure it is still OBS's file before a game
+		 * loads it */
+		if (os_utf8_to_wcs_ptr(module, 0, &module_w))
+			same = files_equal(path, module_w);
+		bfree(module_w);
+		if (same) {
+			char *path_utf8 = NULL;
+			os_wcs_to_utf8_ptr(path, 0, &path_utf8);
+			bfree(module);
+			return path_utf8;
+		}
+		blog(LOG_WARNING,
+		     "[game-capture] ProgramData copy of OBS's hook no longer "
+		     "matches %s; using the module folder copy",
+		     module);
+	}
+
+	return module;
+}
+
+static bool files_equal(const wchar_t *a, const wchar_t *b)
+{
+	char *data_a = NULL, *data_b = NULL;
+	size_t size_a = 0, size_b = 0;
+	bool equal = false;
+	FILE *fa = _wfopen(a, L"rb");
+	FILE *fb = _wfopen(b, L"rb");
+
+	if (!fa || !fb)
+		goto done;
+
+	fseek(fa, 0, SEEK_END);
+	fseek(fb, 0, SEEK_END);
+	size_a = (size_t)ftell(fa);
+	size_b = (size_t)ftell(fb);
+	if (size_a != size_b || size_a == 0 || size_a > 64 * 1024 * 1024)
+		goto done;
+	fseek(fa, 0, SEEK_SET);
+	fseek(fb, 0, SEEK_SET);
+
+	data_a = bmalloc(size_a);
+	data_b = bmalloc(size_b);
+	equal = fread(data_a, 1, size_a, fa) == size_a &&
+		fread(data_b, 1, size_b, fb) == size_b &&
+		memcmp(data_a, data_b, size_a) == 0;
+
+done:
+	bfree(data_a);
+	bfree(data_b);
+	if (fa)
+		fclose(fa);
+	if (fb)
+		fclose(fb);
+	return equal;
+}
+
+static bool update_obs_hook_file(bool b64)
+{
+	wchar_t dir[MAX_PATH];
+	wchar_t dst[MAX_PATH];
+	wchar_t *src = NULL;
+	bool ok = false;
+
+	char *src_utf8 = obs_module_file(b64 ? OBS_HOOK_DIR "graphics-hook64.dll"
+					     : OBS_HOOK_DIR "graphics-hook32.dll");
+	if (!src_utf8)
+		return false;
+	os_utf8_to_wcs_ptr(src_utf8, 0, &src);
+	bfree(src_utf8);
+	if (!src || !file_exists(src))
+		goto done;
+
+	get_programdata_path(dir, OBS_HOOK_PROGRAMDATA_DIR);
+	StringCbCopyW(dst, sizeof(dst), dir);
+	make_filename(dst, L"graphics-hook", L".dll");
+
+	/* every start, also when the copy is already current: app-container
+	 * (UWP) games can only load the hook if their group may read it. Fails
+	 * harmlessly when another account created the folder. */
+	CreateDirectoryW(dir, NULL);
+	add_aap_perms(dir);
+
+	if (file_exists(dst) && files_equal(src, dst)) {
+		ok = true;
+		goto done;
+	}
+
+	/* fails while a game still holds an older copy: then this session
+	 * loads OBS's hook from the module folder instead */
+	ok = !!CopyFileW(src, dst, false) && files_equal(src, dst);
+	if (!ok)
+		blog(LOG_WARNING,
+		     "[game-capture] could not copy OBS's %s-bit hook to "
+		     "ProgramData (%lu); using the module folder copy",
+		     b64 ? "64" : "32", GetLastError());
+
+done:
+	bfree(src);
+	return ok;
+}
+// ASCENT_EDIT_END: OBS hook flavour
+
 /* ------------------------------------------------------------------------- */
 /* initialization                                                            */
 
-#define IMPLICIT_LAYERS L"SOFTWARE\\Khronos\\Vulkan\\ImplicitLayers"
-
-static bool update_hook_file(bool b64)
-{
-	wchar_t temp[MAX_PATH];
-	wchar_t src[MAX_PATH];
-	wchar_t dst[MAX_PATH];
-	wchar_t src_json[MAX_PATH];
-	wchar_t dst_json[MAX_PATH];
-
-	StringCbCopyW(temp, sizeof(temp),
-		      L"..\\..\\data\\obs-plugins\\"
-		      L"win-capture\\");
-	make_filename(temp, L"obs-vulkan", L".json");
-
-	if (_wfullpath(src_json, temp, MAX_PATH) == NULL)
-		return false;
-
-	StringCbCopyW(temp, sizeof(temp),
-		      L"..\\..\\data\\obs-plugins\\"
-		      L"win-capture\\");
-	make_filename(temp, L"graphics-hook", L".dll");
-
-	if (_wfullpath(src, temp, MAX_PATH) == NULL)
-		return false;
-
-	get_programdata_path(temp, L"obs-studio-hook\\");
-	StringCbCopyW(dst_json, sizeof(dst_json), temp);
-	StringCbCopyW(dst, sizeof(dst), temp);
-	make_filename(dst_json, L"obs-vulkan", L".json");
-	make_filename(dst, L"graphics-hook", L".dll");
-
-	if (!file_exists(src)) {
-		return false;
-	}
-	if (!file_exists(src_json)) {
-		return false;
-	}
-	if (!file_exists(dst) || !file_exists(dst_json)) {
-		CreateDirectoryW(temp, NULL);
-		if (has_elevation())
-			add_aap_perms(temp);
-		if (!CopyFileW(src_json, dst_json, false))
-			return false;
-		if (!CopyFileW(src, dst, false))
-			return false;
-		return true;
-	}
-
-	if (has_elevation())
-		add_aap_perms(temp);
-
-	struct win_version_info ver_src = {0};
-	struct win_version_info ver_dst = {0};
-	if (!get_dll_ver(src, &ver_src))
-		return false;
-#ifndef _DEBUG
-	if (!get_dll_ver(dst, &ver_dst))
-		return false;
-#endif
-
-	/* if source is greater than dst, overwrite new file  */
-	while (win_version_compare(&ver_dst, &ver_src) < 0) {
-		if (!CopyFileW(src_json, dst_json, false))
-			return false;
-		if (!CopyFileW(src, dst, false))
-			return false;
-
-		if (!get_dll_ver(dst, &ver_dst))
-			return false;
-	}
-
-	/* do not use if major version incremented in target compared to
-	 * ours */
-	if (ver_dst.major > ver_src.major) {
-		return false;
-	}
-
-	return true;
-}
-
-#define warn(format, ...) \
-	blog(LOG_WARNING, "%s: " format, "[Vulkan Capture Init]", ##__VA_ARGS__)
-
-/* Sets vulkan layer registry if it doesn't already exist */
-static void init_vulkan_registry(bool b64)
-{
-	DWORD flags = b64 ? KEY_WOW64_64KEY : KEY_WOW64_32KEY;
-	HKEY key = NULL;
-	LSTATUS s;
-
-	wchar_t path[MAX_PATH];
-	get_programdata_path(path, L"obs-studio-hook\\");
-	make_filename(path, L"obs-vulkan", L".json");
-
-	s = get_reg(HKEY_LOCAL_MACHINE, IMPLICIT_LAYERS, path, b64);
-
-	if (s == ERROR_FILE_NOT_FOUND) {
-		s = get_reg(HKEY_CURRENT_USER, IMPLICIT_LAYERS, path, b64);
-
-		if (s != ERROR_FILE_NOT_FOUND && s != ERROR_SUCCESS) {
-			warn("Failed to query registry keys: %d", (int)s);
-			goto finish;
-		}
-
-		if (s == ERROR_SUCCESS && has_elevation()) {
-			s = RegOpenKeyEx(HKEY_CURRENT_USER, IMPLICIT_LAYERS, 0,
-					 KEY_WRITE | flags, &key);
-			if (s == ERROR_SUCCESS) {
-				RegDeleteValueW(key, path);
-				RegCloseKey(key);
-				s = -1;
-				key = NULL;
-			}
-		}
-	} else if (s != ERROR_SUCCESS) {
-		warn("Failed to query registry keys: %d", (int)s);
-		goto finish;
-	}
-
-	if (s == ERROR_SUCCESS) {
-		goto finish;
-	}
-
-	HKEY type = has_elevation() ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
-	DWORD temp;
-
-	s = RegCreateKeyExW(type, IMPLICIT_LAYERS, 0, NULL, 0,
-			    KEY_WRITE | flags, NULL, &key, &temp);
-	if (s != ERROR_SUCCESS) {
-		warn("Failed to create registry key");
-		goto finish;
-	}
-
-	DWORD zero = 0;
-	s = RegSetValueExW(key, path, 0, REG_DWORD, (const BYTE *)&zero,
-			   sizeof(zero));
-	if (s != ERROR_SUCCESS) {
-		warn("Failed to set registry value");
-	}
-
-finish:
-	if (key)
-		RegCloseKey(key);
-}
-
 void init_hook_files()
 {
-	if (update_hook_file(true)) {
-		programdata64_hook_exists = true;
-		init_vulkan_registry(true);
-	}
-	if (update_hook_file(false)) {
-		programdata32_hook_exists = true;
-		init_vulkan_registry(false);
-	}
+	// ASCENT_EDIT: OBS hook flavour
+	programdata_obs64_hook_exists = update_obs_hook_file(true);
+	programdata_obs32_hook_exists = update_obs_hook_file(false);
 }
