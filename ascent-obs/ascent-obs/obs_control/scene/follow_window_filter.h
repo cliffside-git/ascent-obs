@@ -11,7 +11,9 @@
 // the duplicator's video_tick acquires the frame. The filter's render reads
 // every fact again, asks the capture what image it holds, asks the pure
 // guard, and draws either the duplicated monitor (cursor included) cropped
-// 1:1 to the client rect and then scaled to fit the canvas, or the BRB fill.
+// 1:1 to the client rect and then scaled to fit the canvas (or, with
+// |stretch|, to fill it while the crop is the whole monitor: PlaceCrop), or
+// the plain black card (tabbed_out_card.h).
 
 #include <obs.h>
 #include <cstdint>
@@ -25,16 +27,16 @@ namespace follow_window {
 // release it with obs_source_release. |monitor_handle| is sign-extended
 // (settings::NormalizeHandle)
 obs_source_t* CreateFilter(uint64_t hwnd, int64_t monitor_handle,
-                           bool desktop_front);
+                           bool desktop_front, bool stretch);
 
 // a later START names another window: the graphics thread switches to it at
 // the next frame boundary (and settles)
 void Retarget(obs_source_t* filter, uint64_t hwnd);
 
 // called on the graphics thread once per change of what the filter draws
-// (game or BRB, and why, and the masked regions): |reason| is a ReasonKey, a
-// static string; |masks| is the event's "masks" JSON (MasksJson), empty when
-// nothing is masked. Set it before the filter is attached; the receiver
+// (game or the card, and why): |reason| is a ReasonKey, a static string;
+// |masks| is always empty since rec135 (nothing is masked; the receiver
+// leaves "masks" off the event when it is). Set it before the filter is attached; the receiver
 // posts to the command thread.
 typedef std::function<void(bool show_game, const char* reason,
                            const std::string& masks)>
@@ -47,6 +49,10 @@ void ReportAgain(obs_source_t* filter);
 
 // rule 6: the desktop's CMD_GAME_FOCUS_CHANGED state, ORed into the guard
 void SetDesktopFront(obs_source_t* filter, bool front);
+
+// a later START's "stretch" (settings::StretchAfterLaterStart), read at the
+// next frame
+void SetStretch(obs_source_t* filter, bool stretch);
 
 // the HMONITOR |filter|'s window facts read, as its 64 pointer bits (0 when
 // |filter| is not a follow-window filter)

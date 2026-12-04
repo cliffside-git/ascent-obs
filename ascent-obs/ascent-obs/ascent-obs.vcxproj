@@ -349,6 +349,7 @@ xcopy /Y  $(TargetPath) $(SolutionDir)runtime\bin\64bit</Command>
     <ClInclude Include="obs_control\commands\command_stop_replay_capture.h" />
     <ClInclude Include="obs_control\commands\command_update_tobii_gaze.h" />
     <ClInclude Include="obs_control\commands\command_split_video.h" />
+    <ClInclude Include="obs_control\commands\command_swap_to_follow_window.h" />
     <ClInclude Include="obs_control\obs_audio.h" />
     <ClInclude Include="obs_control\obs_audio_process_capture.h" />
     <ClInclude Include="obs_control\obs_audio_source_control.h" />
@@ -359,6 +360,7 @@ xcopy /Y  $(TargetPath) $(SolutionDir)runtime\bin\64bit</Command>
     <ClInclude Include="obs_control\replay_output.h" />
     <ClInclude Include="obs_control\scene\brb_source.h" />
     <ClInclude Include="obs_control\scene\follow_window_filter.h" />
+    <ClInclude Include="obs_control\scene\tabbed_out_card.h" />
     <ClInclude Include="obs_control\scene\follow_window_guard.h" />
     <ClInclude Include="obs_control\scene\follow_window_win32.h" />
     <ClInclude Include="obs_control\scene\game_audio_capture_source.h" />
@@ -393,6 +395,7 @@ xcopy /Y  $(TargetPath) $(SolutionDir)runtime\bin\64bit</Command>
     <ClCompile Include="obs_control\commands\command_set_brb.cpp" />
     <ClCompile Include="obs_control\commands\command_set_volume.cpp" />
     <ClCompile Include="obs_control\commands\command_split_video.cpp" />
+    <ClCompile Include="obs_control\commands\command_swap_to_follow_window.cpp" />
     <ClCompile Include="obs_control\commands\command_start.cpp" />
     <ClCompile Include="obs_control\commands\command_start_replay_capture.cpp" />
     <ClCompile Include="obs_control\commands\command_stop.cpp" />
@@ -407,6 +410,7 @@ xcopy /Y  $(TargetPath) $(SolutionDir)runtime\bin\64bit</Command>
     <ClCompile Include="obs_control\replay_output.cpp" />
     <ClCompile Include="obs_control\scene\brb_source.cpp" />
     <ClCompile Include="obs_control\scene\follow_window_filter.cpp" />
+    <ClCompile Include="obs_control\scene\tabbed_out_card.cpp" />
     <ClCompile Include="obs_control\scene\follow_window_win32.cpp" />
     <ClCompile Include="obs_control\scene\game_capture_source.cpp" />
     <ClCompile Include="obs_control\scene\generic_obs_source.cpp" />

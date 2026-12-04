@@ -8,6 +8,9 @@
 // ASCENT_EDIT_START: frame provenance for follow-window capture
 #include <util/util_uint64.h>
 // ASCENT_EDIT_END: frame provenance for follow-window capture
+// ASCENT_EDIT_START: SDR output of an HDR (scRGB) desktop capture
+#include <graphics/scrgb-draw.h>
+// ASCENT_EDIT_END: SDR output of an HDR (scRGB) desktop capture
 #ifdef OBS_LEGACY
 #include "../../libobs/util/platform.h"
 #include "../../libobs-winrt/winrt-capture.h"
@@ -287,26 +290,32 @@ static BOOL CALLBACK enum_monitor_by_handle(HMONITOR handle, HDC hdc,
 	MONITORINFOEXA mi;
 	mi.cbSize = sizeof(mi);
 	if (GetMonitorInfoA(handle, (LPMONITORINFO)&mi)) {
-		DISPLAY_DEVICEA device;
-		device.cb = sizeof(device);
-		if (EnumDisplayDevicesA(mi.szDevice, 0, &device,
-					EDD_GET_DEVICE_INTERFACE_NAME)) {
-			// ASCENT_EDIT_START: compare the 32 bits a handle has
-			// (a zero-extended copy is the same monitor)
-			match = monitor->handle &&
-				(uint32_t)(uintptr_t)monitor->handle ==
-					(uint32_t)(uintptr_t)handle;
-			// ASCENT_EDIT_END: compare the 32 bits a handle has
-			if (match) {
-				monitor->valid = true;
-				monitor->rect = *rect;
-				monitor->handle = handle;
-				strcpy_s(monitor->device_id,
-					 _countof(monitor->device_id),
-					 mi.szDevice);
-				GetMonitorName(handle, monitor->name,
-					       _countof(monitor->name));
+		// ASCENT_EDIT_START: compare the 32 bits a handle has
+		// (a zero-extended copy is the same monitor)
+		match = monitor->handle &&
+			(uint32_t)(uintptr_t)monitor->handle ==
+				(uint32_t)(uintptr_t)handle;
+		// ASCENT_EDIT_END: compare the 32 bits a handle has
+		if (match) {
+			// ASCENT_EDIT_START: a handle match needs no monitor
+			// device; some displays have none (ticket 1281)
+			DISPLAY_DEVICEA device;
+			device.cb = sizeof(device);
+			if (!EnumDisplayDevicesA(mi.szDevice, 0, &device,
+						 EDD_GET_DEVICE_INTERFACE_NAME)) {
+				const DWORD err = GetLastError();
+				blog(LOG_WARNING,
+				     "[duplicator-monitor-capture] EnumDisplayDevices failed for %s (err %lu); matching by handle",
+				     mi.szDevice, err);
 			}
+			// ASCENT_EDIT_END: a handle match needs no monitor device
+			monitor->valid = true;
+			monitor->rect = *rect;
+			monitor->handle = handle;
+			strcpy_s(monitor->device_id,
+				 _countof(monitor->device_id), mi.szDevice);
+			GetMonitorName(handle, monitor->name,
+				       _countof(monitor->name));
 		}
 	}
 
@@ -1028,20 +1037,16 @@ static void duplicator_capture_render(void *data, gs_effect_t *unused)
 					     gs_duplicator_get_sdr_white_level(
 						     capture->duplicator);
 			} else {
-				switch (current_space) {
-				case GS_CS_SRGB:
-				case GS_CS_SRGB_16F:
-					tech_name = "DrawMultiplyTonemap";
-					multiplier =
-						80.f /
-						obs_get_video_sdr_white_level();
-					break;
-				case GS_CS_709_EXTENDED:
-					tech_name = "DrawMultiply";
-					multiplier =
-						80.f /
-						obs_get_video_sdr_white_level();
-				}
+				// ASCENT_EDIT_START: SDR output of an HDR (scRGB) desktop capture
+				const struct gs_scrgb_draw draw =
+					gs_scrgb_capture_draw(
+						current_space,
+						gs_get_monitor_sdr_white_level(
+							capture->handle),
+						obs_get_video_sdr_white_level());
+				tech_name = draw.tech;
+				multiplier = draw.multiplier;
+				// ASCENT_EDIT_END: SDR output of an HDR (scRGB) desktop capture
 			}
 		} else if (current_space == GS_CS_709_SCRGB) {
 			tech_name = "DrawMultiply";

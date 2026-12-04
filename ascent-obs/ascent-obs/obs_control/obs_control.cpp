@@ -14,6 +14,7 @@
 #include "obs_control/commands/command_update_tobii_gaze.h"
 #include "obs_control/commands/command_set_brb.h"
 #include "obs_control/commands/command_split_video.h"
+#include "obs_control/commands/command_swap_to_follow_window.h"
 
 #include <windows.h>
 
@@ -91,6 +92,8 @@ bool OBSControl::Init(OBSControlCommunications* communications) {
   INIT_COMMAND(protocol::commands::TOBII_GAZE, CommandTobiiGaze);
   INIT_COMMAND(protocol::commands::SET_BRB, CommandSetBRB);
   INIT_COMMAND(protocol::commands::SPLIT_VIDEO, CommandSplitVideo);
+  INIT_COMMAND(protocol::commands::SWAP_TO_FOLLOW_WINDOW,
+               CommandSwapToFollowWindow);
 
   initialized_ = true;
 

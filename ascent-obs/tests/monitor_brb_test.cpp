@@ -77,10 +77,15 @@ void TestMonitorPrimary() {
 
 void TestShowsMonitor() {
   printf("monitor shown only while the game is foreground and not minimized\n");
-  CHECK(settings::MonitorPrimaryShowsMonitor(true, false));
-  CHECK(!settings::MonitorPrimaryShowsMonitor(false, false));
-  CHECK(!settings::MonitorPrimaryShowsMonitor(false, true));
-  CHECK(!settings::MonitorPrimaryShowsMonitor(true, true));
+  CHECK(settings::MonitorPrimaryShowsMonitor(true, false, false));
+  CHECK(!settings::MonitorPrimaryShowsMonitor(false, false, false));
+  CHECK(!settings::MonitorPrimaryShowsMonitor(false, true, false));
+  CHECK(!settings::MonitorPrimaryShowsMonitor(true, true, false));
+  // rec135: follow-window keeps the monitor (its guard decides); the
+  // desktop sends is_minimized = !game_foreground on any click elsewhere
+  printf("follow-window: the monitor stays shown whatever the desktop says\n");
+  CHECK(settings::MonitorPrimaryShowsMonitor(false, true, true));
+  CHECK(settings::MonitorPrimaryShowsMonitor(true, false, true));
 }
 
 void TestRefusesGameSource() {

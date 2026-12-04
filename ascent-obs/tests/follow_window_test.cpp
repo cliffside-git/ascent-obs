@@ -11,6 +11,7 @@
 
 #include "obs_control/settings.h"
 #include "obs_control/scene/follow_window_guard.h"
+#include "obs_control/scene/tabbed_out_card.h"
 
 namespace {
 int failures = 0;
@@ -195,8 +196,7 @@ Snapshot GoodSnap() {
   s.complete = true;
   s.target = kTarget;
   s.window_alive = true;
-  s.foreground_is_game = true;
-  s.occluded = false;
+  s.tabbed_out = false;
   s.client = kGame;
   s.monitor = kMonitor;
   return s;
@@ -218,6 +218,18 @@ GuardInputs Good(uint64_t now) {
 void Both(GuardInputs& in, void (*change)(Snapshot&)) {
   change(in.pre);
   change(in.render);
+}
+
+// the player tabbed out: a window of theirs over the game (rule 1)
+void TabOut(Snapshot& x) {
+  x.tabbed_out = true;
+  x.covers = {R(500, 300, 900, 700)};
+}
+
+// back in the game
+void TabIn(Snapshot& x) {
+  x.tabbed_out = false;
+  x.covers.clear();
 }
 
 // a live game: every frame holds a desktop image presented 1 ms before it.
@@ -297,17 +309,17 @@ GuardDecision Broken(void (*breakit)(GuardInputs&)) {
 }
 
 void TestEachRule() {
-  printf("rule 1: another pid in front -> BRB\n");
+  printf("rule 1: tabbed out (a window of the player's over the game) -> card\n");
   GuardDecision d = Broken([](GuardInputs& in) {
-    Both(in, [](Snapshot& x) { x.foreground_is_game = false; });
+    Both(in, TabOut);
   });
-  CHECK(!d.show_game && d.reason == Reason::kNotForeground);
+  CHECK(!d.show_game && d.reason == Reason::kTabbedOut);
 
-  printf("rule 2: occluded -> BRB\n");
+  printf("rule 1: tabbed out with no window in front -> card\n");
   d = Broken([](GuardInputs& in) {
-    Both(in, [](Snapshot& x) { x.occluded = true; });
+    Both(in, [](Snapshot& x) { x.tabbed_out = true; });
   });
-  CHECK(!d.show_game && d.reason == Reason::kOccluded);
+  CHECK(!d.show_game && d.reason == Reason::kTabbedOut);
 
   printf("rule 3: client rect not fully on the monitor -> BRB\n");
   d = Broken([](GuardInputs& in) {
@@ -348,32 +360,29 @@ void TestEachRule() {
   });
   CHECK(!d.show_game && d.reason == Reason::kWindowGone);
 
-  printf("several rules: the reason is the first in rule order 7,6,1,2,3,4\n");
+  printf("several rules: the reason is the first in rule order 7,6,1,3,4\n");
   d = Broken([](GuardInputs& in) {
-    Both(in, [](Snapshot& x) {
-      x.foreground_is_game = false;
-      x.occluded = true;
-    });
+    Both(in, TabOut);
   });
-  CHECK(d.reason == Reason::kNotForeground);
+  CHECK(d.reason == Reason::kTabbedOut);
   d = Broken([](GuardInputs& in) {
-    Both(in, [](Snapshot& x) { x.occluded = true; });
+    Both(in, TabOut);
     in.render.client = R(0, 0, 10, 10);
   });
-  CHECK(d.reason == Reason::kOccluded);
+  CHECK(d.reason == Reason::kTabbedOut);
 }
 
 // Codex 4 / rule 9: every fact is read again at render; a change seen only
 // there vetoes the frame
 void TestRenderRecheck() {
-  printf("rule 9: an occluder seen only at render -> BRB\n");
+  printf("rule 9: tabbed out seen only at render -> card\n");
   GuardDecision d =
-      Broken([](GuardInputs& in) { in.render.occluded = true; });
-  CHECK(!d.show_game && d.reason == Reason::kOccluded);
+      Broken([](GuardInputs& in) { TabOut(in.render); });
+  CHECK(!d.show_game && d.reason == Reason::kTabbedOut);
 
   printf("rule 9: another pid in front only at render -> BRB\n");
-  d = Broken([](GuardInputs& in) { in.render.foreground_is_game = false; });
-  CHECK(!d.show_game && d.reason == Reason::kNotForeground);
+  d = Broken([](GuardInputs& in) { TabOut(in.render); });
+  CHECK(!d.show_game && d.reason == Reason::kTabbedOut);
 
   printf("rule 9: the window is gone at render -> BRB\n");
   d = Broken([](GuardInputs& in) { in.render.window_alive = false; });
@@ -394,14 +403,14 @@ void TestRenderRecheck() {
   d = Broken([](GuardInputs& in) { in.render.complete = false; });
   CHECK(!d.show_game && d.reason == Reason::kUnknown);
 
-  printf("rule 9: an occluder seen only at render restarts the settle\n");
+  printf("rule 9: tabbed out seen only at render restarts the settle\n");
   GuardInputs in = Good(10000 * kMs);
   SettleState s = Settled(in);
   in.now_ns += 16 * kMs;
-  in.render.occluded = true;
+  TabOut(in.render);
   Run(in, s);
   uint64_t seen = in.now_ns;
-  in.render.occluded = false;  // gone again by the next frame
+  TabIn(in.render);  // gone again by the next frame
   CHECK(!StepTo(in, s, seen + 16 * kMs).show_game);
   CHECK(!StepTo(in, s, seen + 99 * kMs).show_game);
   // the cover is gone from the next frame on: an animated transition
@@ -431,8 +440,8 @@ void AnimatedSettle(const char* what, void (*before)(GuardInputs&),
 void TestAnimatedSettle() {
   AnimatedSettle(
       "a cover closes (its fading ghost)",
-      [](GuardInputs& in) { Both(in, [](Snapshot& x) { x.occluded = true; }); },
-      [](GuardInputs& in) { Both(in, [](Snapshot& x) { x.occluded = false; }); });
+      [](GuardInputs& in) { Both(in, TabOut); },
+      [](GuardInputs& in) { Both(in, TabIn); });
   AnimatedSettle(
       "the target is restored from minimized (drawable again)",
       [](GuardInputs& in) { Both(in, [](Snapshot& x) { x.window_alive = false; }); },
@@ -441,15 +450,10 @@ void TestAnimatedSettle() {
       "another window of the game adopted (it fades in)",
       [](GuardInputs&) {},
       [](GuardInputs& in) { Both(in, [](Snapshot& x) { x.target = 0x9999; }); });
-  printf("not animated, 100 ms: back in front by alt-tab\n");
-  GuardInputs in = Good(10000 * kMs);
-  Both(in, [](Snapshot& x) { x.foreground_is_game = false; });
-  SettleState s = Settled(in);
-  in.now_ns += 16 * kMs;
-  Both(in, [](Snapshot& x) { x.foreground_is_game = true; });
-  uint64_t t0 = in.now_ns;
-  Run(in, s);
-  CHECK(StepTo(in, s, t0 + 100 * kMs).show_game);
+  AnimatedSettle(
+      "back from tabbed out (the window left over the game goes)",
+      [](GuardInputs& in) { Both(in, TabOut); },
+      [](GuardInputs& in) { Both(in, TabIn); });
 
   printf("animated transition, 400 ms: the source shown again (a restore "
          "may have run while it was hidden)\n");
@@ -493,9 +497,9 @@ void TestFrameProvenance() {
   GuardInputs in = Good(10000 * kMs);
   SettleState s = Settled(in);  // frozen image presented at 9999 ms
   in.now_ns += 16 * kMs;
-  Both(in, [](Snapshot& x) { x.occluded = true; });  // Notepad on top
+  Both(in, TabOut);  // Notepad on top
   Decide(in, s);
-  Both(in, [](Snapshot& x) { x.occluded = false; });  // and gone again
+  Both(in, TabIn);  // and gone again
   uint64_t back = in.now_ns + 16 * kMs;
   in.now_ns = back;
   Decide(in, s);
@@ -613,12 +617,12 @@ void TestSettle() {
     Both(in, [](Snapshot& x) { x.client = R(108, 111, 1374, 829); });
   });
 
-  printf("rule 5: back in front after alt-tab -> 100 ms of BRB (P3 stale "
-         "Notepad frame)\n");
+  printf("rule 5: back in front after alt-tab -> 400 ms of the card (P3 "
+         "stale Notepad frame)\n");
   GuardInputs in = Good(10000 * kMs);
   SettleState s = Settled(in);
   uint64_t t = in.now_ns;
-  Both(in, [](Snapshot& x) { x.foreground_is_game = false; });
+  Both(in, TabOut);
   for (int i = 0; i < 30; i++) {
     t += 16 * kMs;
     in.now_ns = t;
@@ -627,18 +631,18 @@ void TestSettle() {
       printf("FAIL: game shown while Notepad in front\n");
     }
   }
-  Both(in, [](Snapshot& x) { x.foreground_is_game = true; });
+  Both(in, TabIn);
   uint64_t back = t + 16 * kMs;
   in.now_ns = back;
   GuardDecision d = Run(in, s);
   CHECK(!d.show_game && d.reason == Reason::kSettling);
   d = StepTo(in, s, back + 33 * kMs);  // P3 saw the stale frame 2 ticks later
   CHECK(!d.show_game && d.reason == Reason::kSettling);
-  CHECK(!StepTo(in, s, back + 99 * kMs).show_game);
-  CHECK(StepTo(in, s, back + 100 * kMs).show_game);
+  CHECK(!StepTo(in, s, back + 399 * kMs).show_game);
+  CHECK(StepTo(in, s, back + 400 * kMs).show_game);
 
-  SettleAfter("an occluder appears", [](GuardInputs& in) {
-    Both(in, [](Snapshot& x) { x.occluded = true; });
+  SettleAfter("the player tabs out", [](GuardInputs& in) {
+    Both(in, TabOut);
   });
   SettleAfter("back on the monitor", [](GuardInputs& in) {
     Both(in, [](Snapshot& x) { x.client = R(-10, 100, 1356, 868); });
@@ -652,11 +656,11 @@ void TestSettle() {
   GuardInputs m = Good(10000 * kMs);
   SettleState sm = Settled(m);
   m.now_ns += 16 * kMs;
-  Both(m, [](Snapshot& x) { x.occluded = true; });
+  Both(m, TabOut);
   Run(m, sm);
   uint64_t change = m.now_ns;
   // cover leaves on the next frame: that is a change too
-  Both(m, [](Snapshot& x) { x.occluded = false; });
+  Both(m, TabIn);
   m.now_ns = change + 16 * kMs;
   CHECK(!Run(m, sm).show_game);
   CHECK(!StepTo(m, sm, change + 16 * kMs + 399 * kMs).show_game);
@@ -882,11 +886,11 @@ void TestSourceEvent() {
   using follow_window::ReasonNotifier;
   printf("event payload: source, reason key, follow\n");
   OBSDataAutoRelease brb = obs_data_create();
-  settings::FillFollowWindowSourceEvent(brb, false, ReasonKey(Reason::kOccluded));
+  settings::FillFollowWindowSourceEvent(brb, false, ReasonKey(Reason::kTabbedOut));
   std::string jb = obs_data_get_json(brb);
   printf("  %s\n", jb.c_str());
   CHECK(std::string(obs_data_get_string(brb, "source")) == "brb");
-  CHECK(std::string(obs_data_get_string(brb, "reason")) == "occluded");
+  CHECK(std::string(obs_data_get_string(brb, "reason")) == "not_foreground");
   CHECK(obs_data_get_bool(brb, "follow"));
   OBSDataAutoRelease game = obs_data_create();
   settings::FillFollowWindowSourceEvent(game, true, ReasonKey(Reason::kGame));
@@ -912,51 +916,44 @@ void TestSourceEvent() {
     in.now_ns += 10 * kMs;
     frame();
   }
-  Both(in, [](Snapshot& x) { x.occluded = true; });
+  Both(in, TabOut);
   for (int i = 0; i < 30; i++) {  // covered for 300 ms
     in.now_ns += 10 * kMs;
     frame();
   }
-  Both(in, [](Snapshot& x) { x.occluded = false; });
+  Both(in, TabIn);
   for (int i = 0; i < 50; i++) {  // settling (400 ms), then game again
     in.now_ns += 10 * kMs;
     frame();
   }
   printf("  sent %d: %s\n", sent, keys.c_str());
   CHECK(sent == 5);
-  CHECK(keys == "settling game occluded settling game ");
+  CHECK(keys == "settling game not_foreground settling game ");
 }
 
 // ---------------------------------------------------------------------------
-// rule 2 masking (SIDECAR.md section 5)
+// rule 1 (rec135): tabbed out by what covers the game, not by focus alone
 
-using follow_window::MaskPlan;
-using follow_window::MaskRefusal;
-using follow_window::NormMask;
-using follow_window::PlanMasks;
-
-// client-relative rect
-Rect C(int32_t l, int32_t t, int32_t r, int32_t b) { return R(l, t, r, b); }
-
-void TestMaskGeometry() {
+void TestCoverGeometry() {
+  using follow_window::CoveredPercent;
   using follow_window::Grow;
   using follow_window::Intersect;
   using follow_window::MarginPx;
   using follow_window::OcclusionArea;
-  using follow_window::kMaskMarginDip;
-  printf("mask geometry: grow, intersect, margin by DPI\n");
+  using follow_window::kCoverMarginDip;
+  printf("cover geometry: grow, intersect, margin by DPI\n");
   CHECK(Grow(R(100, 100, 200, 150), 10) == R(90, 90, 210, 160));
   CHECK(Grow(R(100, 100, 200, 150), 0) == R(100, 100, 200, 150));
   CHECK(Intersect(R(0, 0, 100, 100), R(50, 60, 150, 160)) == R(50, 60, 100, 100));
   CHECK(Intersect(R(0, 0, 100, 100), R(100, 0, 200, 100)).empty());  // touching
   CHECK(Intersect(R(0, 0, 100, 100), R(300, 300, 400, 400)).empty());
-  CHECK(MarginPx(96) == kMaskMarginDip);
-  CHECK(MarginPx(144) == (kMaskMarginDip * 3 + 1) / 2);  // 150%, rounded up
-  CHECK(MarginPx(120) == (kMaskMarginDip * 120 + 95) / 96);  // 125%
-  CHECK(MarginPx(192) == kMaskMarginDip * 2);
+  CHECK(MarginPx(96) == kCoverMarginDip);
+  CHECK(MarginPx(144) == (kCoverMarginDip * 3 + 1) / 2);  // 150%, rounded up
+  CHECK(MarginPx(120) == (kCoverMarginDip * 120 + 95) / 96);  // 125%
+  CHECK(MarginPx(192) == kCoverMarginDip * 2);
   CHECK(MarginPx(0) == -1);
   printf("a window whose grown bounds reach the client counts as covering\n");
-  const Rect area = OcclusionArea(kGame, 20);
+  const Rect area = OcclusionArea(kGame, 20, kMonitor);
   CHECK(area == Grow(kGame, 20));
   WindowFacts beside;
   beside.pid = 99;
@@ -966,6 +963,567 @@ void TestMaskGeometry() {
   CHECK(follow_window::IsOccluder(7, area, beside));
   beside.rect = R(kGame.right + 20, 300, kGame.right + 300, 500);  // touching
   CHECK(!follow_window::IsOccluder(7, area, beside));
+
+  printf("second monitor: the margin never reaches past the recorded "
+         "monitor (a window maximized next door does not cover a "
+         "fullscreen game)\n");
+  const Rect full = OcclusionArea(kMonitor, 32, kMonitor);
+  CHECK(full == kMonitor);
+  WindowFacts next_door;
+  next_door.pid = 99;
+  next_door.visible = true;
+  next_door.rect = R(1920, 0, 3840, 1040);  // maximized on the right monitor
+  CHECK(follow_window::IsOccluder(7, Grow(kMonitor, 32), next_door));  // was
+  CHECK(!follow_window::IsOccluder(7, full, next_door));
+  next_door.rect = R(1900, 0, 3840, 1040);  // dragged 20 px onto the game
+  CHECK(follow_window::IsOccluder(7, full, next_door));
+
+  printf("covered share for the log\n");
+  CHECK(CoveredPercent(R(0, 0, 960, 1080), kMonitor) == 50);
+  CHECK(CoveredPercent(R(1900, 0, 3840, 1040), kMonitor) == 2);  // rounded up
+  CHECK(CoveredPercent(R(1920, 0, 3840, 1040), kMonitor) == 0);
+  CHECK(CoveredPercent(R(-100, -100, 4000, 4000), kMonitor) == 100);
+}
+
+void TestTabbedOut() {
+  using follow_window::FrontFacts;
+  using follow_window::IsDepartureCover;
+  using follow_window::IsTaskSwitcherUi;
+  using follow_window::TabbedOut;
+  printf("rule 1: the game in front is not tabbed out by what covers it\n");
+  FrontFacts f;
+  f.foreground_is_game = true;
+  CHECK(!TabbedOut(f));
+  f.departure_cover = true;  // never looked for in front, never counts
+  CHECK(!TabbedOut(f));
+  printf("rule 1: ... except by the alt-tab view (drawn a moment before "
+         "Windows moves the foreground to it)\n");
+  f.switcher_cover = true;
+  CHECK(TabbedOut(f));
+
+  printf("rule 1: another window in front on another monitor (or none for a "
+         "moment), nothing of the player's over the game -> still the game "
+         "(second monitor)\n");
+  f = FrontFacts();
+  CHECK(!TabbedOut(f));
+  printf("rule 1: ... and a window over the game that means they left -> "
+         "tabbed out (alt-tab, Start, a window dragged over it)\n");
+  f.departure_cover = true;
+  CHECK(TabbedOut(f));
+  f = FrontFacts();
+  f.switcher_cover = true;
+  CHECK(TabbedOut(f));
+
+  printf("departure covers: the foreground window in any band; else only "
+         "the normal band\n");
+  WindowFacts normal;
+  WindowFacts topmost;
+  topmost.topmost = true;
+  CHECK(IsDepartureCover(normal, true, false));    // alt-tab to Notepad
+  CHECK(IsDepartureCover(topmost, true, false));   // Task Manager on top, in front
+  CHECK(IsDepartureCover(normal, true, true));     // Start / Action Center
+  CHECK(IsDepartureCover(normal, false, false));   // left over the game, then
+                                                   // a click on monitor 2
+  CHECK(!IsDepartureCover(topmost, false, false)); // overlay (Discord, Epic Pen)
+  CHECK(!IsDepartureCover(normal, false, true));   // a toast
+  CHECK(!IsDepartureCover(topmost, false, true));
+
+  printf("the task-switching UI: alt-tab, Task View, taskbar previews, Start "
+         "and Search; not toasts, overlays or the taskbar\n");
+  CHECK(IsTaskSwitcherUi("XamlExplorerHostIslandWindow", ""));  // 11 alt-tab
+  CHECK(IsTaskSwitcherUi("MultitaskingViewFrame", ""));         // 10 alt-tab
+  CHECK(IsTaskSwitcherUi("TaskSwitcherWnd", ""));               // classic
+  CHECK(IsTaskSwitcherUi("TaskListThumbnailWnd", ""));
+  CHECK(IsTaskSwitcherUi("Windows.UI.Core.CoreWindow",
+                         "StartMenuExperienceHost.exe"));
+  CHECK(IsTaskSwitcherUi("Windows.UI.Core.CoreWindow", "searchhost.EXE"));
+  CHECK(IsTaskSwitcherUi("Windows.UI.Core.CoreWindow", "SearchApp.exe"));
+  CHECK(!IsTaskSwitcherUi("Windows.UI.Core.CoreWindow",
+                          "ShellExperienceHost.exe"));  // a toast
+  CHECK(!IsTaskSwitcherUi("Windows.UI.Core.CoreWindow", ""));
+  CHECK(!IsTaskSwitcherUi("Windows.UI.Core.CoreWindow", "SearchHost.exe.bak"));
+  CHECK(!IsTaskSwitcherUi("Shell_TrayWnd", "explorer.exe"));
+  CHECK(!IsTaskSwitcherUi("Chrome_WidgetWin_1", "Discord.exe"));
+  CHECK(!IsTaskSwitcherUi("HwndWrapper[epicpen;;1]", "EpicPen.exe"));
+}
+
+// Kyle's cases (2026-12-01) through the whole decision: what the reads
+// report for each, and what the video shows
+void TestKyleCases() {
+  printf("game in front, a toast or overlay over it: the game, no box "
+         "(overlays never make the reads tabbed out in front)\n");
+  GuardInputs in = Good(10000 * kMs);
+  SettleState s = Settled(in);
+  in.now_ns += 16 * kMs;
+  GuardDecision d = Run(in, s);
+  CHECK(d.show_game && d.reason == Reason::kGame);
+
+  printf("a click on the second monitor (only the front changes): no settle, "
+         "not one card frame\n");
+  // the reads say the same (the front is not part of the snapshot)
+  bool all_game = true;
+  for (int i = 0; i < 60; i++) {
+    in.now_ns += 16 * kMs;
+    if (!Run(in, s).show_game) {
+      all_game = false;
+    }
+  }
+  CHECK(all_game);
+
+  printf("alt-tab to a window on the game's monitor: the card at once, "
+         "and 400 ms after coming back\n");
+  Both(in, TabOut);
+  in.now_ns += 16 * kMs;
+  const uint64_t out = in.now_ns;
+  d = Run(in, s);
+  CHECK(!d.show_game && d.reason == Reason::kTabbedOut);
+  CHECK(StepTo(in, s, out + 5000 * kMs).reason == Reason::kTabbedOut);
+  Both(in, TabIn);
+  const uint64_t back = out + 5016 * kMs;
+  in.now_ns = back;
+  d = Run(in, s);
+  CHECK(!d.show_game && d.reason == Reason::kSettling);
+  CHECK(!StepTo(in, s, back + 399 * kMs).show_game);
+  CHECK(StepTo(in, s, back + 400 * kMs).show_game);
+
+  printf("the game minimized: the card (window gone)\n");
+  d = Broken([](GuardInputs& x) {
+    Both(x, [](Snapshot& y) { y.window_alive = false; });
+  });
+  CHECK(!d.show_game && d.reason == Reason::kWindowGone);
+
+  printf("the tabbed-out key is the one desktops know (not_foreground); "
+         "occluded and masked are never sent\n");
+  CHECK(std::string(follow_window::ReasonKey(Reason::kTabbedOut)) ==
+        "not_foreground");
+}
+
+// ---------------------------------------------------------------------------
+// nocard: every hidden frame is the same plain black card with no text, for
+// any reason. player_away (cardlabel) only picks the decision log wording:
+// "tabbed out card" when the player left the game, else "blank card"
+
+using follow_window::Shown;
+using follow_window::ShownFor;
+
+Shown ShownOf(const GuardDecision& d) {
+  return ShownFor(d, true);
+}
+
+void Minimize(Snapshot& x) {
+  x.window_alive = false;
+  x.target_minimized = true;
+}
+
+void TestCardLabel() {
+  printf("nocard: the card is opaque black\n");
+  CHECK(tabbed_out_card::kBackground == 0xFF000000u);
+
+  printf("cardlabel: in the game -> the game, no card\n");
+  GuardInputs in = Good(10000 * kMs);
+  SettleState s = Settled(in);
+  in.now_ns += 16 * kMs;
+  GuardDecision d = Run(in, s);
+  CHECK(d.reason == Reason::kGame && ShownOf(d) == Shown::kGame);
+  printf("cardlabel: a game decision whose pixels could not be drawn -> the "
+         "card\n");
+  CHECK(ShownFor(d, false) == Shown::kCard);
+
+  printf("cardlabel: tabbed out -> the card, no text\n");
+  d = Broken([](GuardInputs& x) { Both(x, TabOut); });
+  CHECK(d.reason == Reason::kTabbedOut && ShownOf(d) == Shown::kCard);
+  CHECK(d.player_away);  // logged as "tabbed out card"
+  d = Broken([](GuardInputs& x) { TabOut(x.render); });  // seen at render
+  CHECK(d.reason == Reason::kTabbedOut && ShownOf(d) == Shown::kCard);
+
+  printf("cardlabel: the desktop says unfocused -> the card, no text\n");
+  d = Broken([](GuardInputs& x) { x.desktop_front = false; });
+  CHECK(d.reason == Reason::kDesktopUnfocused &&
+        ShownOf(d) == Shown::kCard);
+
+  printf("cardlabel: the game minimized (window gone, still there) -> "
+         "the card, no text\n");
+  d = Broken([](GuardInputs& x) { Both(x, Minimize); });
+  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kCard);
+  d = Broken([](GuardInputs& x) { Minimize(x.render); });  // minimized at render
+  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kCard);
+
+  printf("cardlabel: window destroyed or hidden -> the card\n");
+  d = Broken([](GuardInputs& x) {
+    Both(x, [](Snapshot& y) { y.window_alive = false; });
+  });
+  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kCard);
+  printf("cardlabel: one read minimized, the other destroyed -> the card\n");
+  d = Broken([](GuardInputs& x) {
+    Minimize(x.pre);
+    x.render.window_alive = false;
+  });
+  CHECK(d.reason == Reason::kWindowGone && ShownOf(d) == Shown::kCard);
+
+  printf("cardlabel: unknown read -> the card\n");
+  d = Broken([](GuardInputs& x) { x.pre.complete = false; });
+  CHECK(d.reason == Reason::kUnknown && ShownOf(d) == Shown::kCard);
+
+  printf("cardlabel: off the monitor -> the card\n");
+  d = Broken([](GuardInputs& x) {
+    Both(x, [](Snapshot& y) { y.client = R(-10, 100, 1356, 868); });
+  });
+  CHECK(d.reason == Reason::kOffMonitor && ShownOf(d) == Shown::kCard);
+
+  printf("cardlabel: changed since acquire -> the card\n");
+  d = Broken([](GuardInputs& x) { x.render.client = R(110, 111, 1476, 879); });
+  CHECK(d.reason == Reason::kChangedSinceAcquire &&
+        ShownOf(d) == Shown::kCard);
+
+  printf("cardlabel: capture mismatch (no image, wrong size) -> the card\n");
+  d = Broken([](GuardInputs& x) { x.frame.valid = false; });
+  CHECK(d.reason == Reason::kCaptureMismatch && ShownOf(d) == Shown::kCard);
+  CHECK(!d.player_away);  // logged as "blank card"
+  d = Broken([](GuardInputs& x) { x.frame.area = R(0, 0, 1280, 720); });
+  CHECK(d.reason == Reason::kCaptureMismatch && ShownOf(d) == Shown::kCard);
+
+  printf("cardlabel: settling -> the card\n");
+  GuardInputs st = Good(10000 * kMs);
+  SettleState sst = Settled(st);
+  st.now_ns += 16 * kMs;
+  Both(st, [](Snapshot& x) { x.client = R(200, 111, 1566, 879); });  // moved
+  d = Run(st, sst);
+  CHECK(d.reason == Reason::kSettling && ShownOf(d) == Shown::kCard);
+
+  printf("cardlabel: no new desktop image (stale frame, the AMD access-lost "
+         "case) -> the card\n");
+  live_frames = false;
+  GuardInputs sf = Good(5000 * kMs);
+  sf.frame.present_ns = 0;
+  SettleState ssf;
+  d = StepTo(sf, ssf, 5300 * kMs);
+  CHECK(d.reason == Reason::kStaleFrame && ShownOf(d) == Shown::kCard);
+  live_frames = true;
+
+  printf("cardlabel: minimized only picks the log wording: it changes no decision "
+         "and restarts no settle\n");
+  GuardInputs m = Good(10000 * kMs);
+  SettleState sm = Settled(m);
+  m.now_ns += 16 * kMs;
+  Both(m, [](Snapshot& x) { x.target_minimized = true; });
+  d = Run(m, sm);
+  CHECK(d.show_game && d.reason == Reason::kGame);
+}
+
+// The AMD case: the capture keeps failing while the player is in the game,
+// then they tab out and back. Every frame is a card (never the game), and the
+// log wording follows the reason on the very frame it changes; the card is
+// the same plain black throughout.
+void TestCardLabelSwap() {
+  printf("cardlabel: in the game with a broken capture -> the card\n");
+  GuardInputs in = Good(10000 * kMs);
+  SettleState s = Settled(in);
+  in.frame.valid = false;  // DXGI lost access: no image
+  bool ok = true;
+  bool any_game = false;
+  for (int i = 0; i < 30; i++) {
+    in.now_ns += 16 * kMs;
+    GuardDecision d = Run(in, s);
+    any_game |= d.show_game;
+    ok &= d.reason == Reason::kCaptureMismatch &&
+          ShownOf(d) == Shown::kCard;
+  }
+  CHECK(ok);
+
+  printf("cardlabel: tab out with the capture still broken -> the card, no "
+         "text, from the first frame\n");
+  Both(in, TabOut);
+  ok = true;
+  for (int i = 0; i < 30; i++) {
+    in.now_ns += 16 * kMs;
+    GuardDecision d = Run(in, s);
+    any_game |= d.show_game;
+    ok &= d.reason == Reason::kTabbedOut &&
+          ShownOf(d) == Shown::kCard;
+  }
+  CHECK(ok);
+
+  printf("cardlabel: back in the game, capture still broken -> the card "
+         "from the first frame\n");
+  Both(in, TabIn);
+  ok = true;
+  for (int i = 0; i < 30; i++) {
+    in.now_ns += 16 * kMs;
+    GuardDecision d = Run(in, s);
+    any_game |= d.show_game;
+    ok &= d.reason == Reason::kCaptureMismatch &&
+          ShownOf(d) == Shown::kCard;
+  }
+  CHECK(ok);
+
+  printf("cardlabel: out again -> the card at once; no frame of game "
+         "in the whole sequence\n");
+  Both(in, TabOut);
+  in.now_ns += 16 * kMs;
+  GuardDecision d = Run(in, s);
+  any_game |= d.show_game;
+  CHECK(ShownOf(d) == Shown::kCard);
+  CHECK(!any_game);
+
+  printf("cardlabel: the capture recovers while out, then back in -> the "
+         "card while it settles (400 ms), then the game\n");
+  in.frame.valid = true;
+  for (int i = 0; i < 10; i++) {
+    in.now_ns += 16 * kMs;
+    d = Run(in, s);
+    any_game |= d.show_game;
+  }
+  CHECK(!any_game && ShownOf(d) == Shown::kCard);
+  Both(in, TabIn);
+  in.now_ns += 16 * kMs;
+  const uint64_t back = in.now_ns;
+  d = Run(in, s);
+  CHECK(d.reason == Reason::kSettling && ShownOf(d) == Shown::kCard);
+  d = StepTo(in, s, back + 399 * kMs);
+  CHECK(!d.show_game && ShownOf(d) == Shown::kCard);
+  d = StepTo(in, s, back + 400 * kMs);
+  CHECK(ShownOf(d) == Shown::kGame);
+}
+
+// ---------------------------------------------------------------------------
+// nocard: after a return the last game frame is held, never black, while the
+// game is in front; while away it is the card; the held frame is always one
+// drawn before the player left
+
+using follow_window::GameDrawn;
+using follow_window::HoldLastGame;
+using follow_window::HoldState;
+
+// one rendered frame the way the filter does it: decide, pick the hold, draw
+struct Sim {
+  SettleState settle;
+  HoldState hold;
+  uint64_t last_game_ns = 0;  // when the frame in the held texture was drawn
+};
+
+Shown Frame(GuardInputs& in, Sim& sim) {
+  GuardDecision d = Run(in, sim.settle);
+  d.hold_last_game =
+      HoldLastGame(d, in.render.target, sim.hold) && sim.hold.have_frame;
+  const Shown shown = ShownFor(d, true, sim.hold.have_frame);
+  if (shown == Shown::kGame) {
+    GameDrawn(in.render.target, sim.hold);
+    sim.last_game_ns = in.now_ns;
+  }
+  return shown;
+}
+
+struct Tally {
+  int game = 0;
+  int held = 0;
+  int card = 0;
+  bool held_after_leaving = false;  // a held frame drawn after |left_ns|
+};
+
+// |frames| frames 16 ms apart; |left_ns|: when the player left
+Tally Frames(GuardInputs& in, Sim& sim, int frames, uint64_t left_ns) {
+  Tally t;
+  for (int i = 0; i < frames; i++) {
+    in.now_ns += 16 * kMs;
+    const Shown s = Frame(in, sim);
+    t.game += s == Shown::kGame;
+    t.card += s == Shown::kCard;
+    if (s == Shown::kHeldGame) {
+      t.held++;
+      t.held_after_leaving |= sim.last_game_ns >= left_ns;
+    }
+  }
+  return t;
+}
+
+// in the game, then |leave| for 0.5 s, then |back|: returns what the 1 s
+// after the return showed (|away| gets what the time away showed)
+Tally LeaveAndReturn(void (*leave)(GuardInputs&), void (*back)(GuardInputs&),
+                     Tally* away) {
+  GuardInputs in = Good(10000 * kMs);
+  Sim sim;
+  sim.settle = Settled(in);
+  Tally before = Frames(in, sim, 5, 0);
+  CHECK(before.game == 5);
+  const uint64_t left = in.now_ns + 1;  // frames after this are away
+  leave(in);
+  *away = Frames(in, sim, 30, left);
+  back(in);
+  return Frames(in, sim, 60, left);
+}
+
+void TabOutBoth(GuardInputs& in) { Both(in, TabOut); }
+void TabInBoth(GuardInputs& in) { Both(in, TabIn); }
+void Unfocus(GuardInputs& in) { in.desktop_front = false; }
+void Refocus(GuardInputs& in) { in.desktop_front = true; }
+void MinimizeBoth(GuardInputs& in) { Both(in, Minimize); }
+void RestoreBoth(GuardInputs& in) {
+  Both(in, [](Snapshot& x) {
+    x.window_alive = true;
+    x.target_minimized = false;
+  });
+}
+
+void TestHoldAfterReturn() {
+  printf("nocard: the held frame is off while away (Kyle's call)\n");
+  CHECK(!follow_window::kHoldWhileAway);
+
+  struct Case {
+    const char* what;
+    void (*leave)(GuardInputs&);
+    void (*back)(GuardInputs&);
+  } cases[] = {
+      {"alt-tab out and back", TabOutBoth, TabInBoth},
+      {"the desktop says unfocused, then focused", Unfocus, Refocus},
+      {"minimized, then restored", MinimizeBoth, RestoreBoth},
+  };
+  for (const Case& c : cases) {
+    printf("nocard: %s -> card while away; back: the held frame through the "
+           "settle, then the game, zero black frames\n", c.what);
+    Tally away;
+    Tally back = LeaveAndReturn(c.leave, c.back, &away);
+    CHECK(away.card == 30 && away.game == 0 && away.held == 0);
+    CHECK(back.card == 0);
+    // 400 ms (animated) or 100 ms (focus only) at 16 ms a frame
+    CHECK(back.held > 0 && back.held <= 26);
+    CHECK(back.game > 0);
+    printf("nocard: the held frame was drawn before the player left\n");
+    CHECK(!back.held_after_leaving);
+  }
+
+  printf("nocard: back with a stale image -> held until a fresh one, then "
+         "the game\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    const uint64_t left = in.now_ns + 1;
+    Both(in, TabOut);
+    Frames(in, sim, 30, left);
+    Both(in, TabIn);
+    live_frames = false;
+    in.frame.present_ns = in.now_ns;  // the last image is from before
+    Tally t = Frames(in, sim, 60, left);
+    CHECK(t.card == 0 && t.game == 0 && t.held == 60);
+    live_frames = true;
+    t = Frames(in, sim, 2, left);
+    CHECK(t.card == 0 && t.game == 2 && !t.held_after_leaving);
+  }
+
+  printf("nocard: the return seen only at render -> card for that frame "
+         "(pre still away), then held\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    Both(in, TabOut);
+    Frames(in, sim, 30, 0);
+    TabIn(in.render);
+    in.now_ns += 16 * kMs;
+    CHECK(Frame(in, sim) == Shown::kCard);
+    TabIn(in.pre);
+    in.now_ns += 16 * kMs;
+    CHECK(Frame(in, sim) == Shown::kHeldGame);
+  }
+
+  printf("nocard: something else after the return (capture mismatch) -> the "
+         "card, and no hold until the game is drawn again\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    Both(in, TabOut);
+    Frames(in, sim, 30, 0);
+    Both(in, TabIn);
+    Tally t = Frames(in, sim, 3, 0);
+    CHECK(t.held == 3);
+    in.frame.valid = false;
+    t = Frames(in, sim, 3, 0);
+    CHECK(t.card == 3 && t.held == 0);
+    in.frame.valid = true;
+    t = Frames(in, sim, 60, 0);
+    CHECK(t.held == 0 && t.game > 0);
+  }
+
+  printf("nocard: a settle with no tab-out before it (the window moved) -> "
+         "the card, as before\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    Both(in, [](Snapshot& x) { x.client = R(200, 111, 1566, 879); });
+    Tally t = Frames(in, sim, 3, 0);
+    CHECK(t.card == 3 && t.held == 0);
+  }
+
+  printf("nocard: no game frame drawn yet (started tabbed out) -> the card "
+         "after the return\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Both(in, TabOut);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    Both(in, TabIn);
+    Tally t = Frames(in, sim, 60, 0);
+    CHECK(t.held == 0 && t.game > 0);
+  }
+
+  printf("nocard: back to a different window -> no hold of the old one\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    Both(in, TabOut);
+    Frames(in, sim, 30, 0);
+    Both(in, [](Snapshot& x) {
+      TabIn(x);
+      x.target = kTarget + 1;
+    });
+    Tally t = Frames(in, sim, 60, 0);
+    CHECK(t.held == 0 && t.game > 0);
+  }
+
+  printf("nocard: the target changes and changes back (A -> B -> A) while "
+         "away -> no hold of A's old frame (Codex)\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    Both(in, TabOut);
+    Frames(in, sim, 10, 0);
+    Both(in, [](Snapshot& x) { x.target = kTarget + 1; });
+    Frames(in, sim, 10, 0);
+    Both(in, [](Snapshot& x) { x.target = kTarget; });
+    Frames(in, sim, 10, 0);
+    Both(in, TabIn);
+    Tally t = Frames(in, sim, 60, 0);
+    CHECK(t.held == 0 && t.game > 0);
+  }
+
+  printf("nocard: out again during the hold -> the card at once\n");
+  {
+    GuardInputs in = Good(10000 * kMs);
+    Sim sim;
+    sim.settle = Settled(in);
+    Frames(in, sim, 5, 0);
+    Both(in, TabOut);
+    Frames(in, sim, 30, 0);
+    Both(in, TabIn);
+    CHECK(Frames(in, sim, 5, 0).held == 5);
+    Both(in, TabOut);
+    Tally t = Frames(in, sim, 1, 0);
+    CHECK(t.card == 1);
+    Both(in, TabIn);
+    t = Frames(in, sim, 60, 0);
+    CHECK(t.card == 0 && t.held > 0 && t.game > 0);
+  }
 }
 
 void TestShellBand() {
@@ -1009,6 +1567,111 @@ void TestShellBand() {
             .size() == 1);
 }
 
+void TestBandCache() {
+  using follow_window::BandCandidates;
+  using follow_window::BandScan;
+  using follow_window::EventWindow;
+  using follow_window::NoteEventWindow;
+  using follow_window::PruneEventWindows;
+  const uint64_t kMaxAge = 1000 * kMs;
+  BandScan scan;
+  scan.valid = true;
+  scan.band = {0x50, 0x60, 0x30};
+  scan.started_gen = 4;
+  scan.started_ns = 100 * kMs;
+  std::vector<EventWindow> named;
+  std::vector<uint64_t> got;
+
+  printf("band cache: a fresh scan gives its band, without the game\n");
+  CHECK(BandCandidates(true, false, scan, named, 300 * kMs, kMaxAge, 0x30,
+                       &got));
+  CHECK(got.size() == 2 && got[0] == 0x50 && got[1] == 0x60);
+
+  printf("a window named by an event after the scan began is checked too; "
+         "one named before it is in the scan\n");
+  CHECK(NoteEventWindow(&named, 0x70, 5));
+  CHECK(NoteEventWindow(&named, 0x80, 3));
+  CHECK(NoteEventWindow(&named, 0x50, 6));
+  CHECK(BandCandidates(true, false, scan, named, 300 * kMs, kMaxAge, 0x30,
+                       &got));
+  CHECK(got.size() == 3 && got[2] == 0x70);
+  printf("the same window named again keeps one entry with the newer "
+         "generation\n");
+  CHECK(NoteEventWindow(&named, 0x80, 9));
+  CHECK(named.size() == 3 && named[1].gen == 9);
+  CHECK(BandCandidates(true, false, scan, named, 300 * kMs, kMaxAge, 0x30,
+                       &got));
+  CHECK(got.size() == 4 && got[3] == 0x80);
+
+  printf("a scan that began after generation 6 covers 0x70 and 0x50, not "
+         "0x80 (named at 9)\n");
+  PruneEventWindows(&named, 6);
+  CHECK(named.size() == 1 && named[0].hwnd == 0x80);
+  printf("the game named by an event is never a candidate\n");
+  CHECK(NoteEventWindow(&named, 0x30, 10));
+  CHECK(BandCandidates(true, false, scan, named, 300 * kMs, kMaxAge, 0x30,
+                       &got));
+  CHECK(std::find(got.begin(), got.end(), 0x30ull) == got.end());
+
+  printf("full scan instead: hooks not running, overflow, no scan, a scan "
+         "too old, a clock before the scan\n");
+  CHECK(!BandCandidates(false, false, scan, named, 300 * kMs, kMaxAge, 0x30,
+                        &got));
+  CHECK(got.empty());
+  CHECK(!BandCandidates(true, true, scan, named, 300 * kMs, kMaxAge, 0x30,
+                        &got));
+  BandScan none;
+  CHECK(!BandCandidates(true, false, none, named, 300 * kMs, kMaxAge, 0x30,
+                        &got));
+  CHECK(!BandCandidates(true, false, scan, named, 1101 * kMs, kMaxAge, 0x30,
+                        &got));
+  CHECK(BandCandidates(true, false, scan, named, 1100 * kMs, kMaxAge, 0x30,
+                       &got));
+  CHECK(!BandCandidates(true, false, scan, named, 99 * kMs, kMaxAge, 0x30,
+                        &got));
+
+  printf("above the game: every window FindWindowExW returns before it, in "
+         "any band, that the cache doesn't hold (Codex: an always-on-top "
+         "Task Manager heads the list, a new toast sits under it)\n");
+  {
+    using follow_window::AboveGameUnknown;
+    // 0x10 Task Manager (higher band, cached), 0x20 new toast (no event
+    // yet), 0x30 a topmost window, then the game 0x40
+    std::vector<uint64_t> got2 =
+        AboveGameUnknown({0x10, 0x20, 0x30}, 0x40, {0x10, 0x99});
+    CHECK(got2.size() == 2 && got2[0] == 0x20 && got2[1] == 0x30);
+    CHECK(AboveGameUnknown({0x10, 0x20}, 0x40, {0x10, 0x20}).empty());
+    CHECK(AboveGameUnknown({0x40, 0x20, 0x20}, 0x40, {}).size() == 1);
+  }
+
+  printf("stable order: a cache refresh that reorders the cached band "
+         "doesn't reorder what a probe checks (Codex)\n");
+  {
+    using follow_window::OrderedCandidates;
+    // B (0x20) appeared above cached A (0x10): before the refresh the cache
+    // holds [A, B] (B from its event), after it [B, A]
+    std::vector<uint64_t> before = OrderedCandidates({0x20, 0x10}, 0x40, {0x10, 0x20});
+    std::vector<uint64_t> after = OrderedCandidates({0x20, 0x10}, 0x40, {0x20, 0x10});
+    CHECK(before == after);
+    CHECK(before.size() == 2 && before[0] == 0x20 && before[1] == 0x10);
+    printf("cached windows after the game follow, in cache order; no game, no "
+           "repeats\n");
+    std::vector<uint64_t> got3 =
+        OrderedCandidates({0x20, 0x40, 0x20}, 0x40, {0x77, 0x20, 0x40, 0x66});
+    CHECK(got3.size() == 3 && got3[0] == 0x20 && got3[1] == 0x77 && got3[2] == 0x66);
+  }
+
+  printf("past kMaxEventWindows named windows the note fails (overflow)\n");
+  std::vector<EventWindow> many;
+  bool all = true;
+  for (uint64_t i = 0; i < follow_window::kMaxEventWindows; i++) {
+    all = all && NoteEventWindow(&many, 0x1000 + i, i + 1);
+  }
+  CHECK(all);
+  CHECK(!NoteEventWindow(&many, 0x9999, 999));
+  CHECK(NoteEventWindow(&many, 0x1000, 999));
+}
+
 void TestSnapToMonitorEdges() {
   using follow_window::SnapToMonitorEdges;
   printf("shell-band regions reach the near monitor edges\n");
@@ -1031,375 +1694,88 @@ void TestSnapToMonitorEdges() {
         R(3444, 647, 3840, 1080));
 }
 
-void TestPlanMasks() {
-  using follow_window::kMaxMasks;
-  using follow_window::kMaxMaskedPercent;
-  const Rect client = R(100, 100, 1100, 1100);  // 1000x1000
-  printf("no occluder: nothing to mask\n");
-  MaskPlan p = PlanMasks(client, false, {}, false, 10);
-  CHECK(p.refusal == MaskRefusal::kNone && p.masks.empty());
-
-  printf("one occluder inside: its bounds grown by the margin, "
-         "client-relative\n");
-  p = PlanMasks(client, true, {R(500, 600, 700, 700)}, false, 10);
-  CHECK(p.refusal == MaskRefusal::kNone);
-  CHECK(p.masks.size() == 1 && p.masks[0] == C(390, 490, 610, 610));
-
-  printf("an occluder over the edge: cut to the client\n");
-  p = PlanMasks(client, true, {R(1000, 50, 1300, 300)}, false, 10);
-  CHECK(p.refusal == MaskRefusal::kNone);
-  CHECK(p.masks.size() == 1 && p.masks[0] == C(890, 0, 1000, 210));
-
-  printf("an occluder whose shadow only reaches the client: the margin "
-         "strip\n");
-  p = PlanMasks(client, true, {R(1105, 500, 1400, 600)}, false, 10);
-  CHECK(p.refusal == MaskRefusal::kNone);
-  CHECK(p.masks.size() == 1 && p.masks[0] == C(995, 390, 1000, 510));
-
-  printf("two occluders: one mask each, z-order kept\n");
-  p = PlanMasks(client, true, {R(200, 200, 300, 300), R(800, 800, 900, 900)},
-                false, 0);
-  CHECK(p.refusal == MaskRefusal::kNone && p.masks.size() == 2 &&
-        p.masks[0] == C(100, 100, 200, 200) &&
-        p.masks[1] == C(700, 700, 800, 800));
-
-  printf("unknown: an occluder without DWM bounds, no rects, no margin\n");
-  p = PlanMasks(client, true, {R(500, 600, 700, 700)}, true, 10);
-  CHECK(p.refusal == MaskRefusal::kBoundsUnknown && p.masks.empty());
-  p = PlanMasks(client, true, {}, false, 10);
-  CHECK(p.refusal == MaskRefusal::kBoundsUnknown && p.masks.empty());
-  p = PlanMasks(client, true, {R(500, 600, 700, 700)}, false, -1);
-  CHECK(p.refusal == MaskRefusal::kBoundsUnknown && p.masks.empty());
-
-  printf("N: %zu occluders masked, %zu is full BRB\n", kMaxMasks,
-         kMaxMasks + 1);
-  std::vector<Rect> many;
-  for (size_t i = 0; i < kMaxMasks; i++) {
-    int32_t x = 120 + (int32_t)i * 150;
-    many.push_back(R(x, 120, x + 100, 220));
-  }
-  p = PlanMasks(client, true, many, false, 0);
-  CHECK(p.refusal == MaskRefusal::kNone && p.masks.size() == kMaxMasks);
-  many.push_back(R(120, 900, 220, 1000));
-  p = PlanMasks(client, true, many, false, 0);
-  CHECK(p.refusal == MaskRefusal::kTooMany && p.masks.empty());
-
-  printf("X: masks up to %u%% of the client masked, more is full BRB\n",
-         kMaxMaskedPercent);
-  // 1000 x (10 * X) px = X% of 1000x1000
-  const int32_t rows = (int32_t)kMaxMaskedPercent * 10;
-  p = PlanMasks(client, true, {R(100, 100, 1100, 100 + rows)}, false, 0);
-  CHECK(p.refusal == MaskRefusal::kNone && p.masks.size() == 1);
-  p = PlanMasks(client, true, {R(100, 100, 1100, 100 + rows + 1)}, false, 0);
-  CHECK(p.refusal == MaskRefusal::kTooLarge && p.masks.empty());
-  // the margin counts toward the area
-  p = PlanMasks(client, true, {R(100, 100, 1100, 100 + rows - 5)}, false, 10);
-  CHECK(p.refusal == MaskRefusal::kTooLarge);
-  // two halves that together pass X
-  p = PlanMasks(client, true,
-                {R(100, 100, 1100, 100 + rows / 2 + 1),
-                 R(100, 600, 1100, 600 + rows / 2 + 1)},
-                false, 0);
-  CHECK(p.refusal == MaskRefusal::kTooLarge);
-}
-
-// occluders at |rects| (screen px) in both reads
-void Cover(GuardInputs& in, std::vector<Rect> rects) {
-  in.pre.occluded = in.render.occluded = !rects.empty();
-  in.pre.occluders = in.render.occluders = rects;
-}
-
-void TestMaskedDecision() {
-  printf("masking: an occluder that appears is full BRB for 400 ms, then "
-         "masked\n");
-  GuardInputs in = Good(10000 * kMs);
-  in.pre.margin = in.render.margin = 10;
-  SettleState s = Settled(in);
-  CHECK(Run(in, s).reason == Reason::kGame);
-  const Rect toast = R(1100, 700, 1460, 800);  // over the game's lower right
-  Cover(in, {toast});
-  const uint64_t t0 = in.now_ns + 10 * kMs;
-  in.now_ns = t0;
-  GuardDecision d = Run(in, s);
-  CHECK(!d.show_game && d.reason == Reason::kSettling);
-  d = StepTo(in, s, t0 + 390 * kMs);
-  CHECK(!d.show_game && d.reason == Reason::kSettling);
-  d = StepTo(in, s, t0 + 410 * kMs);
-  CHECK(d.show_game && d.reason == Reason::kMasked);
-  // crop-relative: client (108,111); toast grown by 10, cut to the client
-  CHECK(d.masks.size() == 1 &&
-        d.masks[0] == C(1090 - 108, 690 - 111, 1470 - 108, 810 - 111));
-  CHECK(d.crop == R(108, 111, 1474, 879));
-
-  printf("the occluder moves: full BRB and settle again\n");
-  Cover(in, {R(1100, 650, 1460, 750)});
-  const uint64_t t1 = in.now_ns + 10 * kMs;
-  in.now_ns = t1;
-  CHECK(Run(in, s).reason == Reason::kSettling);
-  CHECK(StepTo(in, s, t1 + 390 * kMs).reason == Reason::kSettling);
-  d = StepTo(in, s, t1 + 410 * kMs);
-  CHECK(d.reason == Reason::kMasked && d.masks.size() == 1 &&
-        d.masks[0] == C(1090 - 108, 640 - 111, 1470 - 108, 760 - 111));
-
-  printf("the occluder resizes: full BRB and settle again\n");
-  Cover(in, {R(1100, 650, 1460, 770)});
-  const uint64_t t2 = in.now_ns + 10 * kMs;
-  in.now_ns = t2;
-  CHECK(Run(in, s).reason == Reason::kSettling);
-  CHECK(StepTo(in, s, t2 + 390 * kMs).reason == Reason::kSettling);
-  CHECK(StepTo(in, s, t2 + 410 * kMs).reason == Reason::kMasked);
-
-  printf("a second occluder joins: full BRB and settle, then two masks\n");
-  Cover(in, {R(1100, 650, 1460, 770), R(200, 200, 400, 300)});
-  const uint64_t t3 = in.now_ns + 10 * kMs;
-  in.now_ns = t3;
-  CHECK(Run(in, s).reason == Reason::kSettling);
-  CHECK(StepTo(in, s, t3 + 390 * kMs).reason == Reason::kSettling);
-  d = StepTo(in, s, t3 + 410 * kMs);
-  CHECK(d.reason == Reason::kMasked && d.masks.size() == 2);
-
-  printf("the occluders leave: full BRB for 400 ms, then the game\n");
-  Cover(in, {});
-  const uint64_t t4 = in.now_ns + 10 * kMs;
-  in.now_ns = t4;
-  CHECK(Run(in, s).reason == Reason::kSettling);
-  CHECK(StepTo(in, s, t4 + 390 * kMs).reason == Reason::kSettling);
-  d = StepTo(in, s, t4 + 410 * kMs);
-  CHECK(d.reason == Reason::kGame && d.show_game && d.masks.empty());
-
-  printf("the first decision already sees an occluder (start, retarget): "
-         "400 ms, not 100 (Codex)\n");
-  {
-    GuardInputs f = Good(10000 * kMs);
-    Cover(f, {toast});
-    SettleState fs;
-    CHECK(Run(f, fs).reason == Reason::kSettling);
-    const uint64_t start = f.now_ns;
-    CHECK(StepTo(f, fs, start + 110 * kMs).reason == Reason::kSettling);
-    CHECK(StepTo(f, fs, start + 390 * kMs).reason == Reason::kSettling);
-    CHECK(StepTo(f, fs, start + 410 * kMs).reason == Reason::kMasked);
-  }
-
-  printf("masks need an image presented after the settle: one captured "
-         "mid-animation and kept by a stalled capture is full BRB (Codex)\n");
-  {
-    GuardInputs f = Good(10000 * kMs);
-    SettleState fs = Settled(f);
-    Cover(f, {toast});
-    const uint64_t t = f.now_ns + 10 * kMs;
-    f.now_ns = t;
-    CHECK(Run(f, fs).reason == Reason::kSettling);
-    live_frames = false;
-    f.frame.present_ns = t + 50 * kMs;  // the last image: mid-slide
-    f.now_ns = t + 410 * kMs;
-    GuardDecision fd = Decide(f, fs);
-    CHECK(!fd.show_game && fd.reason == Reason::kSettling);
-    f.now_ns = t + 900 * kMs;  // still that image, long after
-    fd = Decide(f, fs);
-    CHECK(!fd.show_game);
-    f.frame.present_ns = t + 405 * kMs;  // presented after the settle ended
-    f.now_ns = t + 910 * kMs;
-    fd = Decide(f, fs);
-    CHECK(fd.show_game && fd.reason == Reason::kMasked);
-    live_frames = true;
-  }
-
-  printf("the render read sees another region than the pre-acquire read: "
-         "BRB, settle\n");
-  {
-    GuardInputs m = Good(10000 * kMs);
-    Cover(m, {toast});
-    SettleState ms = Settled(m);
-    CHECK(Run(m, ms).reason == Reason::kMasked);
-    m.now_ns += 10 * kMs;
-    m.render.occluders = {R(1100, 690, 1460, 790)};  // moved after acquire
-    CHECK(Run(m, ms).reason == Reason::kChangedSinceAcquire);
-    m.pre.occluders = m.render.occluders;  // and stays there: the settle
-    // counts from the render read that first saw it, 10 ms earlier
-    const uint64_t t = m.now_ns + 10 * kMs;
-    m.now_ns = t;
-    CHECK(Run(m, ms).reason == Reason::kSettling);
-    CHECK(StepTo(m, ms, t + 380 * kMs).reason == Reason::kSettling);
-    CHECK(StepTo(m, ms, t + 410 * kMs).reason == Reason::kMasked);
-    printf("A->B->A across the two reads settles too\n");
-    m.now_ns += 10 * kMs;
-    m.render.occluders = {toast};
-    CHECK(Run(m, ms).reason == Reason::kChangedSinceAcquire);
-    m.now_ns += 10 * kMs;
-    m.render.occluders = m.pre.occluders;
-    CHECK(Run(m, ms).reason == Reason::kSettling);
-  }
-
-  printf("too many, too large, unknown bounds: full BRB (occluded)\n");
-  {
-    GuardInputs m = Good(10000 * kMs);
-    std::vector<Rect> five;
-    for (int i = 0; i < 5; i++) {
-      five.push_back(R(200 + i * 100, 200, 260 + i * 100, 260));
-    }
-    Cover(m, five);
-    SettleState ms = Settled(m);
-    d = Run(m, ms);
-    CHECK(!d.show_game && d.reason == Reason::kOccluded &&
-          d.refusal == MaskRefusal::kTooMany);
-    Cover(m, {R(108, 111, 1474, 600)});  // most of the client
-    ms = Settled(m);
-    d = Run(m, ms);
-    CHECK(!d.show_game && d.reason == Reason::kOccluded &&
-          d.refusal == MaskRefusal::kTooLarge);
-    Cover(m, {toast});
-    m.pre.occluder_bounds_unknown = m.render.occluder_bounds_unknown = true;
-    ms = Settled(m);
-    d = Run(m, ms);
-    CHECK(!d.show_game && d.reason == Reason::kOccluded &&
-          d.refusal == MaskRefusal::kBoundsUnknown);
-    printf("only one read can't mask: full BRB\n");
-    m.pre.occluder_bounds_unknown = false;
-    ms = Settled(m);
-    d = Run(m, ms);
-    CHECK(!d.show_game && d.reason == Reason::kOccluded);
-    m.render.occluder_bounds_unknown = false;
-    m.pre.margin = -1;
-    ms = Settled(m);
-    d = Run(m, ms);
-    CHECK(!d.show_game && d.reason == Reason::kOccluded);
-  }
-
-  printf("every other rule still wins over masking\n");
-  {
-    GuardInputs m = Good(10000 * kMs);
-    Cover(m, {toast});
-    SettleState ms = Settled(m);
-    CHECK(Run(m, ms).reason == Reason::kMasked);
-    m.now_ns += 10 * kMs;
-    Both(m, [](Snapshot& x) { x.foreground_is_game = false; });
-    CHECK(Run(m, ms).reason == Reason::kNotForeground);
-    GuardInputs u = Good(10000 * kMs);
-    Cover(u, {toast});
-    u.desktop_front = false;
-    ms = Settled(u);
-    CHECK(Run(u, ms).reason == Reason::kDesktopUnfocused);
-    GuardInputs o = Good(10000 * kMs);
-    Cover(o, {toast});
-    Both(o, [](Snapshot& x) { x.client = R(1500, 800, 2100, 1200); });
-    ms = Settled(o);
-    CHECK(Run(o, ms).reason == Reason::kOffMonitor);
-    GuardInputs st = Good(10000 * kMs);
-    Cover(st, {toast});
-    ms = Settled(st);
-    live_frames = false;
-    st.frame.present_ns = 1;  // nothing new since long before
-    Cover(st, {R(1100, 690, 1460, 790)});  // a change the image never showed
-    st.now_ns += 10 * kMs;
-    CHECK(Run(st, ms).reason == Reason::kSettling);
-    st.now_ns += 410 * kMs;
-    CHECK(Run(st, ms).reason == Reason::kStaleFrame);
-    live_frames = true;
-  }
-}
-
-void TestMaskEvent() {
-  using follow_window::MasksJson;
-  using follow_window::NormalizeMasks;
+// the event plumbing still splices a raw JSON member (unused by the filter
+// since rec135, kept for the protocol)
+void TestRawMember() {
   using follow_window::ReasonKey;
-  using follow_window::ReasonNotifier;
-  printf("mask event: key, normalized outward to 1e-4, JSON\n");
-  CHECK(std::string(ReasonKey(Reason::kMasked)) == "masked");
-  // crop 1366x768: (100,50)-(250,120) -> x 0.0732..0.1831, y 0.0651..0.1563
-  std::vector<NormMask> n = NormalizeMasks({C(100, 50, 250, 120)}, 1366, 768);
-  CHECK(n.size() == 1);
-  CHECK(n.size() == 1 && n[0].x == 732 && n[0].y == 651);
-  CHECK(n.size() == 1 && n[0].x + n[0].w == 1831 && n[0].y + n[0].h == 1563);
-  // exact edges stay exact
-  n = NormalizeMasks({C(0, 0, 1366, 384)}, 1366, 768);
-  CHECK(n.size() == 1 && n[0] == (NormMask{0, 0, 10000, 5000}));
-  CHECK(MasksJson(n) == "[[0.0000,0.0000,1.0000,0.5000]]");
-  n = NormalizeMasks({C(0, 0, 683, 384), C(683, 384, 1366, 768)}, 1366, 768);
-  CHECK(MasksJson(n) ==
-        "[[0.0000,0.0000,0.5000,0.5000],[0.5000,0.5000,0.5000,0.5000]]");
-  CHECK(MasksJson({}) == "[]");
-
-  printf("event payload: the masks member spliced into the JSON object\n");
+  printf("event payload: a raw member spliced into the JSON object\n");
   OBSDataAutoRelease ev = obs_data_create();
-  settings::FillFollowWindowSourceEvent(ev, true, ReasonKey(Reason::kMasked));
+  settings::FillFollowWindowSourceEvent(ev, true, ReasonKey(Reason::kGame));
   obs_data_set_int(ev, "event", 7);
   const std::string base = obs_data_get_json(ev);
   const std::string with = settings::AddRawJsonMember(
       base, "masks", "[[0.1000,0.2000,0.3000,0.4000]]");
-  printf("  %s\n", with.c_str());
   CHECK(with.find("\"masks\": [[0.1000,0.2000,0.3000,0.4000]]") !=
         std::string::npos);
   OBSDataAutoRelease back = obs_data_create_from_json(with.c_str());
   CHECK(back.Get() != nullptr);
   CHECK(back && std::string(obs_data_get_string(back, "source")) == "monitor");
-  CHECK(back && std::string(obs_data_get_string(back, "reason")) == "masked");
-  CHECK(back && obs_data_get_bool(back, "follow"));
   CHECK(back && obs_data_get_int(back, "event") == 7);
   CHECK(settings::AddRawJsonMember(base, "masks", "") == base);
   CHECK(settings::AddRawJsonMember("{}", "masks", "[]") == "{\"masks\": []}");
-  CHECK(settings::AddRawJsonMember("{\"a\": 1}", "masks", "[]") ==
-        "{\"a\": 1, \"masks\": []}");
   CHECK(settings::AddRawJsonMember("not json", "masks", "[]") == "not json");
-
-  printf("event once per change of the mask set, never per frame\n");
-  GuardInputs in = Good(10000 * kMs);
-  SettleState s;
-  ReasonNotifier note;
-  int sent = 0;
-  std::string keys;
-  auto frames = [&](int count) {
-    for (int i = 0; i < count; i++) {
-      in.now_ns += 10 * kMs;
-      GuardDecision d = Run(in, s);
-      std::vector<NormMask> nm =
-          d.show_game
-              ? NormalizeMasks(d.masks, d.crop.width(), d.crop.height())
-              : std::vector<NormMask>();
-      if (note.Changed(d.reason, nm)) {
-        sent++;
-        keys += std::string(ReasonKey(d.reason)) + "/" +
-                std::to_string(nm.size()) + " ";
-      }
-    }
-  };
-  frames(30);  // settling, game
-  Cover(in, {R(1100, 700, 1460, 800)});
-  frames(60);  // settling, masked
-  Cover(in, {R(1100, 650, 1460, 750)});
-  frames(60);  // settling, masked (moved)
-  Cover(in, {R(1100, 650, 1460, 750), R(200, 200, 300, 300)});
-  frames(60);  // settling, masked x2
-  Cover(in, {});
-  frames(60);  // settling, game
-  printf("  sent %d: %s\n", sent, keys.c_str());
-  CHECK(sent == 10);
-  CHECK(keys ==
-        "settling/0 game/0 settling/0 masked/1 settling/0 masked/1 "
-        "settling/0 masked/2 settling/0 game/0 ");
-
-  printf("same reason, other masks: sent; same masks again: not sent\n");
-  ReasonNotifier n2;
-  CHECK(n2.Changed(Reason::kMasked, {NormMask{1, 2, 3, 4}}));
-  CHECK(!n2.Changed(Reason::kMasked, {NormMask{1, 2, 3, 4}}));
-  CHECK(n2.Changed(Reason::kMasked, {NormMask{1, 2, 3, 5}}));
-  CHECK(n2.Changed(Reason::kMasked,
-                   {NormMask{1, 2, 3, 5}, NormMask{9, 9, 9, 9}}));
-  CHECK(!n2.Changed(Reason::kMasked,
-                    {NormMask{1, 2, 3, 5}, NormMask{9, 9, 9, 9}}));
 }
 
 void TestFitInside() {
   using follow_window::FitInside;
   printf("crop placement: fit inside the canvas, centered\n");
   auto p = FitInside(1920, 1080, 1920, 1080);
-  CHECK(p.scale == 1.f && p.x == 0.f && p.y == 0.f);
+  CHECK(p.scale_x == 1.f && p.scale_y == 1.f && p.x == 0.f && p.y == 0.f);
   p = FitInside(1366, 768, 1920, 1080);  // same aspect within rounding
-  CHECK(p.scale > 1.40f && p.scale < 1.41f);
+  CHECK(p.scale_x > 1.40f && p.scale_x < 1.41f && p.scale_y == p.scale_x);
   p = FitInside(1024, 1024, 1920, 1080);  // square: pillarbox
-  CHECK(p.scale > 1.054f && p.scale < 1.055f && p.y == 0.f && p.x > 419.f &&
-        p.x < 421.f);
+  CHECK(p.scale_x > 1.054f && p.scale_x < 1.055f && p.scale_y == p.scale_x &&
+        p.y == 0.f && p.x > 419.f && p.x < 421.f);
   p = FitInside(1920, 600, 1920, 1080);  // wide: letterbox
-  CHECK(p.scale == 1.f && p.x == 0.f && p.y == 240.f);
+  CHECK(p.scale_x == 1.f && p.scale_y == 1.f && p.x == 0.f && p.y == 240.f);
+}
+
+// ticket 1293: stretched Valorant runs the monitor at 1280x960 and the panel
+// stretches it to 16:9. With "stretch" the whole-monitor crop fills the
+// canvas the way window capture (OBS_BOUNDS_STRETCH) did on desktop 1.0.5
+void TestStretchPlacement() {
+  using follow_window::PlaceCrop;
+  printf("stretched res: the whole 1280x960 monitor fills a 1920x1080 "
+         "canvas, no bars\n");
+  auto p = PlaceCrop(1280, 960, 1280, 960, 1920, 1080, true);
+  CHECK(p.x == 0.f && p.y == 0.f && p.scale_x == 1.5f && p.scale_y == 1.125f);
+  CHECK(1280.f * p.scale_x == 1920.f && 960.f * p.scale_y == 1080.f);
+  printf("without stretch the same crop is pillarboxed (240 px a side)\n");
+  p = PlaceCrop(1280, 960, 1280, 960, 1920, 1080, false);
+  CHECK(p.x == 240.f && p.y == 0.f && p.scale_x == 1.125f &&
+        p.scale_y == 1.125f);
+  printf("stretch, but the window doesn't cover the monitor: aspect kept\n");
+  p = PlaceCrop(800, 600, 1280, 960, 1920, 1080, true);
+  CHECK(p.scale_x == p.scale_y && p.scale_x == 1.8f && p.x == 240.f &&
+        p.y == 0.f);
+  printf("stretch at the panel's own 16:9 mode changes nothing\n");
+  p = PlaceCrop(1920, 1080, 1920, 1080, 1920, 1080, true);
+  CHECK(p.scale_x == 1.f && p.scale_y == 1.f && p.x == 0.f && p.y == 0.f);
+  p = PlaceCrop(2560, 1440, 2560, 1440, 1920, 1080, true);
+  CHECK(p.scale_x == 0.75f && p.scale_y == 0.75f && p.x == 0.f && p.y == 0.f);
+  printf("stretch with nothing to place: the identity\n");
+  p = PlaceCrop(0, 0, 1280, 960, 1920, 1080, true);
+  CHECK(p.scale_x == 1.f && p.scale_y == 1.f && p.x == 0.f && p.y == 0.f);
+}
+
+void TestStretchConfig() {
+  printf("\"stretch\" is read from the monitor payload, off when absent\n");
+  settings::MonitorConfig on = Config(
+      R"({"method":1,"brb_when_unfocused":true,"cursor":true,)"
+      R"("follow_window":1000,"stretch":true})");
+  CHECK(on.stretch && on.follow_window == 1000);
+  settings::MonitorConfig off = Config(
+      R"({"method":1,"brb_when_unfocused":true,"follow_window":1000})");
+  CHECK(!off.stretch);
+  CHECK(!settings::ParseMonitorConfig(nullptr).stretch);
+  printf("a later START that follows a window sets stretch; one that "
+         "doesn't keeps it\n");
+  const settings::MonitorConfig plain =
+      Config(R"({"method":1,"brb_when_unfocused":true,"cursor":true})");
+  CHECK(settings::StretchAfterLaterStart(off, on) == true);
+  CHECK(settings::StretchAfterLaterStart(on, off) == false);
+  CHECK(settings::StretchAfterLaterStart(on, plain) == true);
+  CHECK(settings::StretchAfterLaterStart(off, plain) == false);
 }
 }  // namespace
 
@@ -1421,12 +1797,18 @@ int main(int, char**) {
   TestResolveTarget();
   TestSourceEvent();
   TestShellBand();
+  TestBandCache();
   TestSnapToMonitorEdges();
-  TestMaskGeometry();
-  TestPlanMasks();
-  TestMaskedDecision();
-  TestMaskEvent();
+  TestCoverGeometry();
+  TestTabbedOut();
+  TestKyleCases();
+  TestCardLabel();
+  TestCardLabelSwap();
+  TestHoldAfterReturn();
+  TestRawMember();
   TestFitInside();
+  TestStretchPlacement();
+  TestStretchConfig();
 
   printf(failures ? "FAILED (%d)\n" : "ALL PASSED\n", failures);
   return failures ? 1 : 0;

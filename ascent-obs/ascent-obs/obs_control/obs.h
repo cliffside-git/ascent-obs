@@ -102,6 +102,10 @@ public:
 
   bool UpdateTobiiGazaSource(OBSData& data);
   bool UpdateBRB(OBSData& data);
+  // SWAP_TO_FOLLOW_WINDOW (settings::DecideSourceSwap); answered by
+  // EVT_SOURCE_SWAPPED, at once when refused, else once the guard shows the
+  // game or kSourceSwapTimeoutMs passes
+  void SwapToFollowWindow(int identifier, OBSData& data);
 
   void UpdateSourcesVisiblity(bool game_in_foreground, bool is_minimized);
 
@@ -289,6 +293,14 @@ private:
 
   void OnStatTimer();
   void OnStopReplayTimer();
+  // the pending swap's deadline (settings::kSourceSwapTimeoutMs), checked
+  // on the 1 s stats timer that runs while an output is active
+  void CheckSourceSwapDeadline();
+  // the pending swap's end: |ok| removes the window source and leaves the
+  // follow-window source as the scene's capture; not ok removes the new
+  // monitor source and leaves the window capture as it was
+  void FinishSourceSwap(bool ok, const char* reason);
+  void SendSourceSwapped(int identifier, bool ok, const char* reason);
 
 private:
   static bool gs_enum_adapters_callback(void *param, const char *name, uint32_t id);
@@ -340,6 +352,11 @@ private:
 
   std::unique_ptr<libascentobs::TimerQueueTimer> stats_time_;
   std::unique_ptr<libascentobs::TimerQueueTimer> stop_replay_timer_;
+  // SWAP_TO_FOLLOW_WINDOW waiting for the new source's guard to show the
+  // game (under sync_)
+  bool source_swap_pending_ = false;
+  int source_swap_identifier_ = 0;
+  ULONGLONG source_swap_deadline_ = 0;
 
   libascentobs::CriticalSection sync_;
 

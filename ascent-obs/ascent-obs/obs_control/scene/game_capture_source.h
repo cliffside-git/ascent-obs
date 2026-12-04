@@ -1,6 +1,8 @@
 #ifndef ASCENTOBS_OBS_CONTROL_GAME_CAPTURE_SOURCE_H_
 #define ASCENTOBS_OBS_CONTROL_GAME_CAPTURE_SOURCE_H_
 
+#include <string>
+
 #include "obs_control/scene/source.h"
 #include "game_capture_source_delegate.h"
 
@@ -64,6 +66,12 @@ private:
   bool did_start_capture_;
   bool move_top_ = false;
   obs_flip_type flip_type_ = obs_flip_type::OBS_FLIP_NONE;
+
+  // Which graphics hook to inject: "ascent" (ours) or "obs" (OBS's signed
+  // hook). Empty keeps the plugin default (ours). Fixed for the source's life.
+  std::string hook_flavor_;
+  long long hook_load_timeout_ms_ = 0;
+  void ApplyHookSettings(obs_data_t* game_settings);
 };
 
 #endif // ASCENTOBS_OBS_CONTROL_GAME_CAPTURE_SOURCE_H_

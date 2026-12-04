@@ -215,7 +215,9 @@ OBS::~OBS() {
   display_tester_.reset();
 
   if (stats_time_.get()) {
-    stats_time_->Stop();
+    // waits for a callback in flight: it reads the sources and sync_ below
+    // (CheckSourceSwapDeadline)
+    stats_time_->StopAndWait();
   }
 
   if (stop_replay_timer_.get()) {
@@ -490,6 +492,14 @@ bool OBS::DoInitVideo(OBSData& video_settings,
 void OBS::OnOutputStopped() {
   if (advanced_output_->Active())
     return;
+
+  {
+    // the recording ended while a swap waited: nothing left to swap
+    libascentobs::CriticalSectionLock locker(sync_);
+    if (source_swap_pending_) {
+      FinishSourceSwap(false, "output_stopped");
+    }
+  }
 
   if (!shoutdown_on_stop_)
     return;
@@ -1432,6 +1442,7 @@ void OBS::OnTimer(TimerQueueTimer* timer) {
     OnStopReplayTimer();
     return;
   }
+
 }
 
 bool OBS::is_replay_capture_in_progress() {
@@ -1451,6 +1462,8 @@ void OBS::OnStatTimer() {
   if (!advanced_output_.get()) {
     return;
   }
+
+  CheckSourceSwapDeadline();
 
   if (!advanced_output_->Active()) {
     return;
@@ -1637,6 +1650,18 @@ void OBS::SendFollowWindowSourceEvent(MonitorSource* sender, bool show_game,
     return;
   }
   sender->SetFollowState(show_game, reason, masks);
+  if (source_swap_pending_) {
+    if (!show_game) {
+      // the window source is still on top and still the recording: the
+      // desktop hears nothing of the new source's BRB
+      blog(LOG_INFO,
+           "source swap: the follow-window guard says brb (%s); window capture "
+           "stays on top",
+           reason.c_str());
+      return;
+    }
+    FinishSourceSwap(true, reason.c_str());
+  }
   CREATE_OBS_DATA(data);
   settings::FillFollowWindowSourceEvent(data, show_game, reason.c_str());
   blog(LOG_INFO, "follow-window: display source event %s (%s)%s%s",
@@ -1749,6 +1774,143 @@ bool OBS::ApplyMonitorPrimaryMode(OBSData& monitor_setting,
 
   monitor_brb_when_unfocused_ = requested;
   return true;
+}
+
+//------------------------------------------------------------------------------
+void OBS::SwapToFollowWindow(int identifier, OBSData& data) {
+  libascentobs::CriticalSectionLock locker(sync_);
+  SET_OBS_DATA(monitor_setting,
+               obs_data_get_obj(data, settings::kSettingsSourceMonitor));
+  settings::MonitorConfig requested;
+  if (monitor_setting) {
+    requested = settings::ParseMonitorConfig(monitor_setting);
+  }
+  settings::SourceSwapFacts facts;
+  facts.output_active = IsActive();
+  facts.has_window = window_source_.get() != nullptr;
+  facts.has_monitor = monitor_source_.get() != nullptr;
+  facts.has_game = game_source_.get() != nullptr;
+  facts.pending = source_swap_pending_;
+  const settings::SourceSwap decision =
+      settings::DecideSourceSwap(facts, requested);
+  if (decision != settings::SourceSwap::kProceed || !scene_.get()) {
+    const char* why = settings::SourceSwapReason(decision);
+    blog(LOG_WARNING, "source swap refused: %s", why);
+    SendSourceSwapped(identifier, false, why);
+    return;
+  }
+
+  std::unique_ptr<MonitorSource> created(NewMonitorSource());
+  // follow-window mode: the guard decides tabbed out on its own rules
+  created->SetDesktopFront(true);
+  created->InsertHidden(true);
+  // created hidden: a hidden item is never rendered, so no frame comes from
+  // it before it is under the window source
+  if (!created->Create(monitor_setting, scene_->get_scene(), false) ||
+      !created->follows_window()) {
+    // never leave an unguarded monitor source in a recording
+    if (created->source_scene_item()) {
+      created->SetVisible(false);
+      obs_sceneitem_remove(created->source_scene_item());
+    }
+    blog(LOG_WARNING, "source swap: the follow-window source could not be "
+                      "created with its guard");
+    SendSourceSwapped(identifier, false, "create_failed");
+    return;
+  }
+  PublishMonitorSource(std::move(created));
+  // shown so its guard renders and reports, and the window source put back
+  // on top, in one scene update: showing a monitor source moves it to the
+  // top, and no frame may render between the two
+  struct ShowUnder {
+    MonitorSource* monitor;
+    WindowSource* window;
+  } show{monitor_source_.get(), window_source_.get()};
+  obs_scene_atomic_update(
+      scene_->get_scene(),
+      [](void* data, obs_scene_t*) {
+        auto* s = static_cast<ShowUnder*>(data);
+        s->monitor->SetVisible(true);
+        s->window->MoveTop();
+      },
+      &show);
+  source_swap_pending_ = true;
+  source_swap_identifier_ = identifier;
+  source_swap_deadline_ = GetTickCount64() + settings::kSourceSwapTimeoutMs;
+  blog(LOG_INFO, "source swap: follow-window source of window %llu added under "
+                 "the window source; waiting for its guard to show the game",
+       (unsigned long long)requested.follow_window);
+}
+
+//------------------------------------------------------------------------------
+void OBS::CheckSourceSwapDeadline() {
+  libascentobs::CriticalSectionLock locker(sync_);
+  if (!source_swap_pending_ || GetTickCount64() < source_swap_deadline_) {
+    return;
+  }
+  const char* last =
+      monitor_source_.get() ? monitor_source_->follow_reason() : "unknown";
+  blog(LOG_WARNING, "source swap: the guard never showed the game within %lu "
+                    "ms (last: %s); window capture stays",
+       settings::kSourceSwapTimeoutMs, last);
+  FinishSourceSwap(false, "timeout");
+}
+
+//------------------------------------------------------------------------------
+void OBS::FinishSourceSwap(bool ok, const char* reason) {
+  if (!source_swap_pending_) {
+    return;
+  }
+  source_swap_pending_ = false;
+  const int identifier = source_swap_identifier_;
+  if (ok && !IsActive()) {
+    // the output stopped while the guard's report was on its way
+    ok = false;
+    reason = "output_stopped";
+  }
+
+  if (!ok) {
+    if (monitor_source_.get()) {
+      monitor_source_->SetVisible(false);
+      if (monitor_source_->source_scene_item()) {
+        obs_sceneitem_remove(monitor_source_->source_scene_item());
+      }
+      PublishMonitorSource(nullptr);
+    }
+    SendSourceSwapped(identifier, false, reason);
+    return;
+  }
+
+  // the guard shows the game: the window source goes (one scene change:
+  // the guarded source under it shows the game from the next frame) and the
+  // follow-window source is the capture. No BRB source is made: adding one
+  // to a running scene shows it for a moment, and in follow-window mode the
+  // guard draws BRB itself (MonitorPrimaryShowsMonitor)
+  if (window_source_.get()) {
+    if (current_visible_source_ == window_source_.get()) {
+      SetVisibleSource(nullptr);
+    }
+    window_source_->SetVisible(false);
+    if (window_source_->source_scene_item()) {
+      obs_sceneitem_remove(window_source_->source_scene_item());
+    }
+    window_source_.reset();
+  }
+  UpdateSourcesVisiblity(true, false);
+  blog(LOG_INFO, "source swap: done (%s); the follow-window source records",
+       reason ? reason : "");
+  SendSourceSwapped(identifier, true, reason);
+}
+
+//------------------------------------------------------------------------------
+void OBS::SendSourceSwapped(int identifier, bool ok, const char* reason) {
+  if (!communications_) {
+    return;
+  }
+  CREATE_OBS_DATA(data);
+  settings::FillSourceSwappedEvent(data, ok, reason);
+  obs_data_set_int(data, protocol::kCommandIdentifier, identifier);
+  communications_->Send(protocol::events::SOURCE_SWAPPED, data);
 }
 
 //------------------------------------------------------------------------------
@@ -1889,6 +2051,13 @@ void OBS::UpdateSourcesVisiblity(bool game_in_foreground,
   }
 
 
+  if (source_swap_pending_) {
+    // the window source stays on top until the guard shows the game; the
+    // swap's end lays the scene out again
+    blog(LOG_INFO, "update sources visibility: source swap pending, kept");
+    return;
+  }
+
   bool monitor_primary_brb =
     IsMonitorPrimaryWithBrb() && brb_source_.get() != nullptr;
 
@@ -1939,14 +2108,17 @@ void OBS::UpdateSourcesVisiblity(bool game_in_foreground,
   // monitor is the primary capture (no game source): use the raw focus state
   // and show BRB instead of the desktop while the game isn't in the foreground
   if (monitor_primary_brb) {
+    const bool follows = monitor_source_->follows_window();
     bool show_monitor =
       settings::MonitorPrimaryShowsMonitor(save_game_in_foreground,
-                                           is_minimized);
+                                           is_minimized, follows);
     blog(LOG_INFO,
-         "monitor primary: game foreground=%d minimized=%d -> showing %s",
+         "monitor primary: game foreground=%d minimized=%d -> showing %s%s",
          save_game_in_foreground, is_minimized,
-         show_monitor ? "monitor" : "brb");
-    // follow-window mode ORs the same state into its per-frame guard
+         show_monitor ? "monitor" : "brb",
+         follows ? " (follow-window: its guard decides)" : "");
+    // follow-window mode: the guard decides tabbed out from what covers the
+    // game (rec135), not from the desktop's focus state
     monitor_source_->SetDesktopFront(show_monitor);
     // hide before show, so no frame mixes the desktop into BRB
     if (show_monitor) {

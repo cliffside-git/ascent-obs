@@ -120,6 +120,10 @@ settings::LaterStart MonitorSource::OnLaterStart(OBSData& data) {
   settings::MonitorConfig requested = settings::ParseMonitorConfig(data);
   settings::LaterStart action =
       settings::ReconcileLaterStart(config_, follows_window(), requested);
+  if (action != settings::LaterStart::kRebuildGuarded) {
+    config_.stretch = settings::StretchAfterLaterStart(config_, requested);
+    ::follow_window::SetStretch(follow_filter_, config_.stretch);
+  }
   switch (action) {
     case settings::LaterStart::kRetarget:
       blog(LOG_INFO,
@@ -199,7 +203,8 @@ bool MonitorSource::CreateMonitorsSource(obs_scene_t* scene,
     obs_source_t* filter =
         source ? ::follow_window::CreateFilter(config_.follow_window,
                                                monitor_handle_,
-                                               desktop_front_)
+                                               desktop_front_,
+                                               config_.stretch)
                : nullptr;
     if (filter) {
       ::follow_window::SetEventSink(filter, follow_event_sink_);
@@ -228,7 +233,27 @@ bool MonitorSource::CreateMonitorsSource(obs_scene_t* scene,
   }
 
   source_.reset(new SourceContext(source));
-  source_item_ = obs_scene_add(scene, source_->get_source());
+  if (insert_hidden_) {
+    // obs_scene_add adds a visible item: added and hidden under the scene's
+    // render lock, so no frame sees it (neither call enters graphics)
+    struct HiddenAdd {
+      obs_source_t* source;
+      obs_sceneitem_t* item;
+    } add{source_->get_source(), nullptr};
+    obs_scene_atomic_update(
+        scene,
+        [](void* data, obs_scene_t* target) {
+          auto* a = static_cast<HiddenAdd*>(data);
+          a->item = obs_scene_add(target, a->source);
+          if (a->item) {
+            obs_sceneitem_set_visible(a->item, false);
+          }
+        },
+        &add);
+    source_item_ = add.item;
+  } else {
+    source_item_ = obs_scene_add(scene, source_->get_source());
+  }
 
   SetTransform(source_item_, OBS_BOUNDS_SCALE_INNER);
 

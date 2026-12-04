@@ -222,6 +222,7 @@ settings::MonitorConfig settings::ParseMonitorConfig(
   c.method = ParseMonitorCaptureMethod(monitor_settings);
   c.brb_when_unfocused = ParseMonitorBrbWhenUnfocused(monitor_settings);
   c.follow_window = ParseMonitorFollowWindow(monitor_settings);
+  c.stretch = obs_data_get_bool(monitor_settings, "stretch");
   return c;
 }
 
@@ -243,6 +244,60 @@ settings::LaterStart settings::ReconcileLaterStart(
   return requested.follow_window == running.follow_window
              ? LaterStart::kKeep
              : LaterStart::kRetarget;
+}
+
+bool settings::StretchAfterLaterStart(const MonitorConfig& running,
+                                      const MonitorConfig& requested) {
+  return FollowWindowActive(requested) ? requested.stretch : running.stretch;
+}
+
+settings::SourceSwap settings::DecideSourceSwap(const SourceSwapFacts& facts,
+                                               const MonitorConfig& requested) {
+  if (!facts.output_active) {
+    return SourceSwap::kNotActive;
+  }
+  if (facts.pending) {
+    return SourceSwap::kPending;
+  }
+  if (facts.has_monitor) {
+    return SourceSwap::kHasMonitorSource;
+  }
+  if (facts.has_game) {
+    return SourceSwap::kHasGameSource;
+  }
+  if (!facts.has_window) {
+    return SourceSwap::kNoWindowSource;
+  }
+  if (!FollowWindowActive(requested)) {
+    return SourceSwap::kNotFollowWindow;
+  }
+  return SourceSwap::kProceed;
+}
+
+const char* settings::SourceSwapReason(SourceSwap swap) {
+  switch (swap) {
+    case SourceSwap::kProceed:
+      return "proceed";
+    case SourceSwap::kNotActive:
+      return "not_active";
+    case SourceSwap::kNoWindowSource:
+      return "no_window_source";
+    case SourceSwap::kHasMonitorSource:
+      return "has_monitor_source";
+    case SourceSwap::kHasGameSource:
+      return "has_game_source";
+    case SourceSwap::kPending:
+      return "pending";
+    case SourceSwap::kNotFollowWindow:
+      return "not_follow_window";
+  }
+  return "unknown";
+}
+
+void settings::FillSourceSwappedEvent(obs_data_t* out, bool ok,
+                                      const char* reason) {
+  obs_data_set_bool(out, "ok", ok);
+  obs_data_set_string(out, "reason", reason ? reason : "");
 }
 
 void settings::FillFollowWindowSourceEvent(obs_data_t* out, bool show_game,
@@ -296,8 +351,9 @@ bool settings::IsMonitorPrimaryWithBrb(bool brb_when_unfocused,
 }
 
 bool settings::MonitorPrimaryShowsMonitor(bool game_foreground,
-                                          bool is_minimized) {
-  return game_foreground && !is_minimized;
+                                          bool is_minimized,
+                                          bool follows_window) {
+  return follows_window || (game_foreground && !is_minimized);
 }
 
 bool settings::MonitorPrimaryRefusesGameSource(bool brb_when_unfocused,
