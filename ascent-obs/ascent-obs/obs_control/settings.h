@@ -247,6 +247,27 @@ const char* SourceSwapReason(SourceSwap swap);
 
 // How long a swap may wait for the guard to show the game before it gives up
 // and leaves the window capture as it was (checked once a second).
+// window_capture START payload "view" and SET_WINDOW_VIEW's "view"
+extern const char kSettingsWindowView[];
+
+// How a window capture is shown (browser games). Crop edges are window
+// pixels removed from each side; absent, negative, non-integer or above
+// kMaxWindowCropPixels edges are 0, and an all-zero crop is no crop.
+struct WindowView {
+  bool hidden = false;           // BRB instead of the window
+  bool mute_game_audio = false;  // silence the game process audio capture
+  std::string game_process;      // that process ("chrome.exe")
+  bool has_crop = false;
+  int crop_left = 0;
+  int crop_top = 0;
+  int crop_right = 0;
+  int crop_bottom = 0;
+};
+
+const int kMaxWindowCropPixels = 16384;
+
+WindowView ParseWindowView(obs_data_t* view);
+
 const unsigned long kSourceSwapTimeoutMs = 15000;
 
 // SOURCE_SWAPPED payload: {"ok": bool, "reason": string}

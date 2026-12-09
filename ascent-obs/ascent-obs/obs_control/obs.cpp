@@ -1504,6 +1504,22 @@ bool OBS::InitWindowSource(OBSData& window_setting, OBSData& error_result) {
 
   if (result) {
     window_source_ = std::move(window_source);
+    // a browser game whose tab is already hidden starts on BRB, and silent:
+    // START sets up the audio sources before the scene, so they exist here
+    window_hidden_ = window_source_->view().hidden;
+    const settings::WindowView& start_view = window_source_->view();
+    if (start_view.mute_game_audio && audio_control()) {
+      int muted = audio_control()->SetProcessAudioMuted(
+          start_view.game_process.c_str(), true);
+      blog(LOG_INFO, "window view at start: mute '%s' (%d sources)",
+           start_view.game_process.c_str(), muted);
+    }
+    if (window_hidden_ && !brb_source_.get()) {
+      CREATE_OBS_DATA(brb_settings);
+      if (!InitBRBSource(brb_settings, error_result)) {
+        blog(LOG_ERROR, "window view: no BRB source, the window stays hidden");
+      }
+    }
   } 
 
   UNUSED_PARAMETER(error_result);
@@ -1903,6 +1919,37 @@ void OBS::FinishSourceSwap(bool ok, const char* reason) {
 }
 
 //------------------------------------------------------------------------------
+void OBS::SetWindowView(OBSData& data) {
+  OBSDataAutoRelease view_data =
+      obs_data_get_obj(data, settings::kSettingsWindowView);
+  settings::WindowView view = settings::ParseWindowView(view_data);
+  {
+    libascentobs::CriticalSectionLock locker(sync_);
+    if (!window_source_.get()) {
+      blog(LOG_WARNING, "window view: no window capture, ignored");
+      return;
+    }
+    window_source_->SetCrop(view);
+    if (view.hidden && !brb_source_.get()) {
+      CREATE_OBS_DATA(brb_settings);
+      CREATE_OBS_DATA(error_result);
+      if (!InitBRBSource(brb_settings, error_result)) {
+        blog(LOG_ERROR, "window view: no BRB source, the window stays hidden");
+      }
+    }
+    window_hidden_ = view.hidden;
+  }
+  int muted = 0;
+  if (audio_control()) {
+    muted = audio_control()->SetProcessAudioMuted(view.game_process.c_str(),
+                                                  view.mute_game_audio);
+  }
+  blog(LOG_INFO, "window view: hidden=%d mute '%s'=%d (%d sources)",
+       view.hidden, view.game_process.c_str(), view.mute_game_audio, muted);
+  UpdateSourcesVisiblity(true, false);
+}
+
+//------------------------------------------------------------------------------
 void OBS::SendSourceSwapped(int identifier, bool ok, const char* reason) {
   if (!communications_) {
     return;
@@ -2071,10 +2118,23 @@ void OBS::UpdateSourcesVisiblity(bool game_in_foreground,
       !game_in_foreground ? monitor_source_.get() : new_visible_source;
   }
 
-  // record from a window in case we have a window source
+  // record from a window in case we have a window source; while the window
+  // view is hidden (a browser game's tab is not shown) the window shows
+  // something else, so BRB instead, or nothing if there is no BRB source
   if (window_source_.get()) {
-    window_source_->SetVisible(true);
-    new_visible_source = window_source_.get();
+    if (window_hidden_) {
+      window_source_->SetVisible(false);
+      if (brb_source_.get()) {
+        brb_source_->SetVisible(true);
+      }
+      new_visible_source = brb_source_.get();
+    } else {
+      if (brb_source_.get() && !game_source_.get() && !monitor_primary_brb) {
+        brb_source_->SetVisible(false);
+      }
+      window_source_->SetVisible(true);
+      new_visible_source = window_source_.get();
+    }
   }
 
   if (game_source_.get()) {
