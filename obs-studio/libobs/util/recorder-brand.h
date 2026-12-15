@@ -21,6 +21,8 @@
 #define RECORDER_DATA_DIR "CatchThatApp"
 #define RECORDER_MUX "catchthat-ffmpeg-mux"
 #define RECORDER_QA_KEY "SOFTWARE\\CatchThatQA\\OBS"
+#define RECORDER_QA_KEY_W L"SOFTWARE\\CatchThatQA\\OBS"
+#define RECORDER_DISPLAY_CLASS "CATCHTHAT-OBS-DISPLAY"
 
 #else
 
@@ -30,5 +32,7 @@
 #define RECORDER_DATA_DIR "Ascent"
 #define RECORDER_MUX "ascentobs-ffmpeg-mux"
 #define RECORDER_QA_KEY "SOFTWARE\\AscentQA\\OBS"
+#define RECORDER_QA_KEY_W L"SOFTWARE\\AscentQA\\OBS"
+#define RECORDER_DISPLAY_CLASS "ASCENT-OBS-DISPLAY"
 
 #endif

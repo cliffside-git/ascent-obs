@@ -1,4 +1,5 @@
 #include "obs_control/obs_display_tester.h"
+#include <util/recorder-brand.h>
 
 
 #include "obs_control/obs_utils.h"
@@ -29,7 +30,7 @@ namespace obs_control {
     WNDCLASS wc;
     HINSTANCE instance = GetModuleHandle(NULL);
     memset(&wc, 0, sizeof(wc));
-    wc.lpszClassName = TEXT("ASCENT-OBS-DISPLAY");
+    wc.lpszClassName = TEXT(RECORDER_DISPLAY_CLASS);
     wc.hbrBackground = (HBRUSH)COLOR_WINDOW;
     wc.hInstance = instance;
     wc.lpfnWndProc = (WNDPROC)DefWindowProc;
@@ -37,8 +38,8 @@ namespace obs_control {
     if (!RegisterClass(&wc))
       return 0;
 
-    return CreateWindow(TEXT("ASCENT-OBS-DISPLAY"),
-      TEXT("ASCENT-OBS-DISPLAY-WINDOW"),
+    return CreateWindow(TEXT(RECORDER_DISPLAY_CLASS),
+      TEXT(RECORDER_DISPLAY_CLASS) TEXT("-WINDOW"),
       WS_OVERLAPPEDWINDOW,
       0, 0, 120, 120,
       NULL, NULL, instance, NULL);

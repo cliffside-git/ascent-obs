@@ -38,6 +38,13 @@ Write-Host "Target:        $TargetPath"
 if ($DryRun) { Write-Host "MODE:          DRY RUN (no files will be copied)" -ForegroundColor Yellow }
 Write-Host "======================================================="
 
+# A folder that already holds the other brand would ship both input overlays,
+# which register the same source and read different shared memory.
+$OtherExe = if ($Brand -eq "CatchThat") { "ascent-obs.exe" } else { "catchthat-obs.exe" }
+if (Test-Path -LiteralPath (Join-Path $TargetPath "bin\64bit\$OtherExe")) {
+    throw "$TargetPath holds the other brand's recorder ($OtherExe). Use an empty folder."
+}
+
 # --- Helper: Copy a single file ---
 function Copy-BuildFile {
     param(
@@ -429,14 +436,16 @@ foreach ($file in $AscentOverlayFiles) {
 # the recorder itself at the root of the package
 # =======================================================
 if ($Brand -eq "CatchThat" -and -not $DryRun) {
-    $HookSource = Join-Path $TargetPath "data\obs-plugins\win-capture\obs\SOURCE.txt"
+    # .NET file calls do not follow PowerShell's current folder
+    $TargetFull = (Resolve-Path -LiteralPath $TargetPath).ProviderPath
+    $HookSource = Join-Path $TargetFull "data\obs-plugins\win-capture\obs\SOURCE.txt"
     $Text = [IO.File]::ReadAllText($HookSource)
     [IO.File]::WriteAllText($HookSource, $Text.Replace("Ascent", "CatchThat"))
 
     $Commit = (git -C $PSScriptRoot rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0 -or $Commit -notmatch "^[0-9a-f]{40}$") { throw "cannot read the source commit" }
     $Offer = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "catchthat-source.txt"))
-    [IO.File]::WriteAllText((Join-Path $TargetPath "SOURCE.txt"), $Offer.Replace("@COMMIT@", $Commit))
+    [IO.File]::WriteAllText((Join-Path $TargetFull "SOURCE.txt"), $Offer.Replace("@COMMIT@", $Commit))
     Copy-BuildFile (Join-Path $ObsStudioDir "COPYING") "." "LICENSE.txt"
 }
 

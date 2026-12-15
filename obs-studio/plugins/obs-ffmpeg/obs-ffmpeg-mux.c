@@ -35,7 +35,7 @@
 #define error(format, ...) do_log(LOG_ERROR, format, ##__VA_ARGS__)
 
 // TODO
-#define MINIMUM_FREE_DISKSPACE_LIMIT L"SOFTWARE\\AscentQA\\OBS"
+#define MINIMUM_FREE_DISKSPACE_LIMIT RECORDER_QA_KEY_W
 #define MAX_REPLAY_TIMEOUT_SECONDS 60
 // arbitrarily decided on 50 MB
 static int64_t kMinFreeDiskspaceBytes = 52428800;

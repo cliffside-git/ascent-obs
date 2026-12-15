@@ -1,5 +1,6 @@
 #include "obs_control/obs_audio_source_control.h"
 #include "obs_control/obs_utils.h"
+#include <util/recorder-brand.h>
 
 #include <windows.h>
 
@@ -38,7 +39,7 @@ bool ParseNoiseSuppression(obs_data_t* audio_source, bool is_input_device) {
 
 namespace {
 const char kNoiseSuppressMethod[] = "method";
-const char kNoiseSuppressFilterName[] = "ascentobs noise suppression";
+const char kNoiseSuppressFilterName[] = RECORDER_FILE_PREFIX "obs noise suppression";
 }  // namespace
 
 using namespace obs_control;
