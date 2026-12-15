@@ -1,4 +1,5 @@
 #include "obs_control/scene/tabbed_out_card.h"
+#include <util/recorder-brand.h>
 
 #include <mutex>
 
@@ -49,7 +50,7 @@ const char* SourceId() {
     // would be refused (Codex)
     info.output_flags =
         OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_CAP_DISABLED;
-    info.get_name = [](void*) -> const char* { return "Ascent tabbed out"; };
+    info.get_name = [](void*) -> const char* { return RECORDER_NAME " tabbed out"; };
     // the card has no state, but libobs renders a source only when create
     // returned non-null
     info.create = [](obs_data_t*, obs_source_t*) -> void* {

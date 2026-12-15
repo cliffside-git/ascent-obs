@@ -1,4 +1,5 @@
 ﻿#include "obs_control/obs.h"
+#include <util/recorder-brand.h>
 #include "obs_control/obs_utils.h"
 
 #include "obs_control/settings.h"
@@ -428,7 +429,7 @@ bool OBS::DoInitVideo(OBSData& video_settings,
 
   blog(LOG_INFO, "---------------------------------");
   blog(LOG_INFO,
-    "ascent-obs video settings reset:\n"
+    RECORDER_FILE_PREFIX "-obs video settings reset:\n"
     "\tbase resolution:   %dx%d\n"
     "\toutput resolution: %dx%d\n"
     "\tfps:               %d\n",
@@ -585,7 +586,7 @@ bool OBS::InitScene(OBSData& scene_settings, OBSData& error_result) {
   libascentobs::CriticalSectionLock locker(sync_);
 
   if (!scene_.get()) {
-    scene_.reset(new SceneContext(obs_scene_create("ascent obs scene")));
+    scene_.reset(new SceneContext(obs_scene_create(RECORDER_FILE_PREFIX " obs scene")));
 
     if (!scene_->get_scene()) {
       blog(LOG_ERROR, kErrorScenCreate);

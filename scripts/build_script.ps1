@@ -1,6 +1,9 @@
 param(
     [string]$TargetPath = "",
     [string]$Configuration = "RelWithDebInfo",
+    # The product the build was made for (RECORDER_BRAND / RecorderBrand).
+    [ValidateSet("Ascent", "CatchThat")]
+    [string]$Brand = "Ascent",
     [switch]$DryRun
 )
 
@@ -8,8 +11,11 @@ param(
 $ObsStudioDir = Join-Path $PSScriptRoot "..\obs-studio"
 $ObsStudioDir = (Resolve-Path $ObsStudioDir -ErrorAction Stop).Path
 
+$Prefix = if ($Brand -eq "CatchThat") { "catchthat" } else { "ascent" }
+$MuxName = if ($Brand -eq "CatchThat") { "catchthat-ffmpeg-mux.exe" } else { "ascentobs-ffmpeg-mux.exe" }
+
 if ($TargetPath -eq "") {
-    $TargetPath = Join-Path ([Environment]::GetFolderPath("Desktop")) "ascent-obs"
+    $TargetPath = Join-Path ([Environment]::GetFolderPath("Desktop")) "$Prefix-obs"
 }
 
 $AscentObsDir = Join-Path $PSScriptRoot "..\ascent-obs"
@@ -27,6 +33,7 @@ Write-Host "  Ascent-OBS Build Collector"
 Write-Host "======================================================="
 Write-Host "OBS Studio:    $ObsStudioDir"
 Write-Host "Build Config:  $Configuration"
+Write-Host "Brand:         $Brand"
 Write-Host "Target:        $TargetPath"
 if ($DryRun) { Write-Host "MODE:          DRY RUN (no files will be copied)" -ForegroundColor Yellow }
 Write-Host "======================================================="
@@ -72,7 +79,7 @@ function Copy-BuildFile {
 # 1. Ascent-OBS executable
 # =======================================================
 Write-Host "`n--- Ascent-OBS Executable ---"
-Copy-BuildFile (Join-Path $AscentObsDir "x64\Release\ascent-obs.exe") "bin\64bit"
+Copy-BuildFile (Join-Path $AscentObsDir "x64\Release\$Prefix-obs.exe") "bin\64bit"
 
 # =======================================================
 # 2. Third-party dependencies from .deps
@@ -181,9 +188,9 @@ foreach ($entry in $TestExes.GetEnumerator()) {
     Copy-BuildFile (Join-Path $BuildDir $entry.Key) $entry.Value
 }
 
-# obs-ffmpeg-mux.exe -> renamed to ascentobs-ffmpeg-mux.exe
+# obs-ffmpeg-mux.exe -> renamed to the brand's name (util/recorder-brand.h)
 $MuxSource = Join-Path $RunDir "bin\64bit\obs-ffmpeg-mux.exe"
-Copy-BuildFile $MuxSource "bin\64bit" "ascentobs-ffmpeg-mux.exe"
+Copy-BuildFile $MuxSource "bin\64bit" $MuxName
 
 # =======================================================
 # 6. Plugin DLLs -> obs-plugins\64bit
@@ -207,7 +214,8 @@ $Plugins = @(
 )
 
 foreach ($plugin in $Plugins) {
-    Copy-BuildFile (Join-Path $BuildDir "plugins\$plugin\$Configuration\$plugin.dll") "obs-plugins\64bit"
+    $dll = if ($plugin -eq "ascent-input-overlay") { "$Prefix-input-overlay.dll" } else { "$plugin.dll" }
+    Copy-BuildFile (Join-Path $BuildDir "plugins\$plugin\$Configuration\$dll") "obs-plugins\64bit"
 }
 
 # =======================================================
@@ -334,8 +342,8 @@ $WinCaptureFiles = @(
     "get-graphics-offsets64.exe"
     "inject-helper32.exe"
     "inject-helper64.exe"
-    "ascent-graphics-hook32.dll"
-    "ascent-graphics-hook64.dll"
+    "$Prefix-graphics-hook32.dll"
+    "$Prefix-graphics-hook64.dll"
 )
 
 $WinCapRunDir = Join-Path $RunDir "data\obs-plugins\win-capture"
@@ -406,13 +414,30 @@ $AscentOverlayFiles = @(
 )
 
 foreach ($file in $AscentOverlayFiles) {
+    $destName = $file -replace "^ascent-", "$Prefix-"
     $runPath = Join-Path $AscentOverlayRunDir $file
     if (Test-Path $runPath) {
-        Copy-BuildFile $runPath "data\obs-plugins\ascent-input-overlay"
+        Copy-BuildFile $runPath "data\obs-plugins\$Prefix-input-overlay" $destName
     } else {
         $srcPath = Join-Path $AscentOverlaySrcDir $file
-        Copy-BuildFile $srcPath "data\obs-plugins\ascent-input-overlay"
+        Copy-BuildFile $srcPath "data\obs-plugins\$Prefix-input-overlay" $destName
     }
+}
+
+# =======================================================
+# CatchThat only: no Ascent name in the texts, licence and source offer for
+# the recorder itself at the root of the package
+# =======================================================
+if ($Brand -eq "CatchThat" -and -not $DryRun) {
+    $HookSource = Join-Path $TargetPath "data\obs-plugins\win-capture\obs\SOURCE.txt"
+    $Text = [IO.File]::ReadAllText($HookSource)
+    [IO.File]::WriteAllText($HookSource, $Text.Replace("Ascent", "CatchThat"))
+
+    $Commit = (git -C $PSScriptRoot rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or $Commit -notmatch "^[0-9a-f]{40}$") { throw "cannot read the source commit" }
+    $Offer = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "catchthat-source.txt"))
+    [IO.File]::WriteAllText((Join-Path $TargetPath "SOURCE.txt"), $Offer.Replace("@COMMIT@", $Commit))
+    Copy-BuildFile (Join-Path $ObsStudioDir "COPYING") "." "LICENSE.txt"
 }
 
 # =======================================================

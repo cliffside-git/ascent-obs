@@ -20,15 +20,35 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
+#ifdef RECORDER_BRAND_CATCHTHAT
+      VALUE "CompanyName", "Cliffside"
+#else
       VALUE "CompanyName", "Ascent"
+#endif
+#ifdef RECORDER_BRAND_CATCHTHAT
+      VALUE "FileDescription", "CatchThat Graphics Hook"
+#else
       VALUE "FileDescription", "Ascent Graphics Hook"
+#endif
       VALUE "FileVersion", HOOK_VERSION_NAME
       VALUE "InternalName", "graphics"
       VALUE "OriginalFilename", "graphics"
+#ifdef RECORDER_BRAND_CATCHTHAT
+      VALUE "ProductName", "CatchThat Graphics"
+#else
       VALUE "ProductName", "Ascent Graphics"
+#endif
       VALUE "ProductVersion", HOOK_VERSION_NAME
+#ifdef RECORDER_BRAND_CATCHTHAT
+      VALUE "Comments", "CatchThat"
+#else
       VALUE "Comments", "Ascent"
+#endif
+#ifdef RECORDER_BRAND_CATCHTHAT
+      VALUE "LegalCopyright", "Copyright Cliffside © 2025"
+#else
       VALUE "LegalCopyright", "Copyright Ascent © 2025"
+#endif
     END
   END
 

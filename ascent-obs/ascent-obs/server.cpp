@@ -1,4 +1,5 @@
 #include "server.h"
+#include <util/recorder-brand.h>
 #include "obs_control/obs_utils.h"
 #include "obs_control/settings.h"
 #include "command_line.h"
@@ -37,7 +38,7 @@ int Server::Run(CommandLine* options) {
     blog(LOG_INFO, "Initializing server");
     Server server;
     if (!server.Init(options)) {
-      blog(LOG_ERROR, "ascent-obs initialization error");
+      blog(LOG_ERROR, RECORDER_FILE_PREFIX "-obs initialization error");
       return -1;
     }
 

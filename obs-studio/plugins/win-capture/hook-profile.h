@@ -20,6 +20,7 @@
 
 #include "graphics-hook-info.h"
 #include "obs-hook-info.h"
+#include <util/recorder-brand.h>
 
 #define HOOK_FLAVOR_ASCENT_NAME "ascent"
 #define HOOK_FLAVOR_OBS_NAME "obs"
@@ -109,8 +110,8 @@ static const struct hook_profile hook_profile_ascent = {
 	SHMEM_TEXTURE,
 	PIPE_NAME,
 	sizeof(struct hook_info),
-	"ascent-graphics-hook32.dll",
-	"ascent-graphics-hook64.dll",
+	RECORDER_FILE_PREFIX "-graphics-hook32.dll",
+	RECORDER_FILE_PREFIX "-graphics-hook64.dll",
 	"inject-helper32.exe",
 	"inject-helper64.exe",
 	true,

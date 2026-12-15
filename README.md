@@ -34,6 +34,15 @@ Open `ascent-obs/ascent-obs.sln` in Visual Studio, set configuration to **RelWit
 
 Output goes to `Desktop\ascent-obs`. Use `-DryRun` to preview, or `-TargetPath "C:\path"` to change the destination.
 
+### Building CatchThat OBS
+
+The same source builds the recorder for CatchThat, with its own file names, folders and system-wide names
+(`obs-studio/libobs/util/recorder-brand.h`). The default is Ascent. Use a clean build folder, and set the brand in all three steps:
+
+- `cmake --preset windows-x64 ... -DRECORDER_BRAND=CatchThat`
+- MSBuild on `ascent-obs/ascent-obs.sln` with `-p:RecorderBrand=CatchThat`
+- `.\scripts\build_script.ps1 -Brand CatchThat`
+
 ## Tests
 
 ```powershell

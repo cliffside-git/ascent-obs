@@ -10,5 +10,5 @@ target_sources(ascent-input-overlay PRIVATE ascent-input-overlay.c ascent-input-
 target_link_libraries(ascent-input-overlay PRIVATE OBS::libobs)
 
 # cmake-format: off
-set_target_properties_obs(ascent-input-overlay PROPERTIES FOLDER plugins PREFIX "")
+set_target_properties_obs(ascent-input-overlay PROPERTIES FOLDER plugins PREFIX "" OUTPUT_NAME ${RECORDER_FILE_PREFIX}-input-overlay)
 # cmake-format: on

@@ -29,6 +29,7 @@
 #include <winternl.h>
 #include <d3d9.h>
 #include "d3d11-subsystem.hpp"
+#include "shader-cache-path.hpp"
 #include <shellscalingapi.h>
 #include <d3dkmthk.h>
 
@@ -1577,8 +1578,7 @@ static inline void LogD3DAdapters()
 
 static void CreateShaderCacheDirectory()
 {
-	BPtr cachePath =
-		os_get_program_data_path_ptr("obs-studio/shader-cache");
+	BPtr cachePath = shader_cache_path();
 
 	if (os_mkdirs(cachePath) == MKDIR_ERROR) {
 		blog(LOG_WARNING, "Failed to create shader cache directory, "

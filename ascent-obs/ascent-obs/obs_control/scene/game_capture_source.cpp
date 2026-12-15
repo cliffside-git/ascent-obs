@@ -1,4 +1,5 @@
 #include "obs_control/scene/game_capture_source.h"
+#include <util/recorder-brand.h>
 #include "obs_control/settings.h"
 #include <windows.h>
 #include <psapi.h>
@@ -122,7 +123,7 @@ bool GameCaptureSource::Create(OBSData& data,
 
   source_.reset(new SourceContext(
     obs_source_create("game_capture",
-    "Ascent Game capture",
+    RECORDER_NAME " Game capture",
     game_settings,
     nullptr)));
 

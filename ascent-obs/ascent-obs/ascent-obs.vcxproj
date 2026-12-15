@@ -159,6 +159,14 @@
     <LinkIncremental>false</LinkIncremental>
     <IntDir>$(SolutionDir)Intermediate\$(Configuration)\$(PlatformName)\$(ProjectName)\</IntDir>
   </PropertyGroup>
+  <!-- RecorderBrand: empty or Ascent (default), or CatchThat. Same values as obs-studio's RECORDER_BRAND. -->
+  <PropertyGroup Condition="'$(RecorderBrand)'=='CatchThat'">
+    <TargetName>catchthat-obs</TargetName>
+  </PropertyGroup>
+  <PropertyGroup>
+    <RecorderManifest>ascent-obs.manifest</RecorderManifest>
+    <RecorderManifest Condition="'$(RecorderBrand)'=='CatchThat'">catchthat-obs.manifest</RecorderManifest>
+  </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
@@ -301,7 +309,7 @@ xcopy /Y  $(TargetPath) $(SolutionDir)runtime\bin\64bit</Command>
       <AdditionalDependencies>obs.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;Dbghelp.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <Manifest>
-      <AdditionalManifestFiles>$(ProjectDir)ascent-obs.manifest %(AdditionalManifestFiles)</AdditionalManifestFiles>
+      <AdditionalManifestFiles>$(ProjectDir)$(RecorderManifest) %(AdditionalManifestFiles)</AdditionalManifestFiles>
     </Manifest>
     <PostBuildEvent>
       <Command>
@@ -328,6 +336,14 @@ xcopy /Y  $(TargetPath) $(SolutionDir)runtime\bin\64bit</Command>
       <AdditionalLibraryDirectories>$(SolutionDir)..\obs-studio\build64\libobs\$(Configuration);$(SolutionDir)..\obs-studio\build64\deps\ipc-util\$(Configuration)</AdditionalLibraryDirectories>
       <AdditionalDependencies>obs.lib;ipc-util.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(RecorderBrand)'=='CatchThat'">
+    <ClCompile>
+      <PreprocessorDefinitions>RECORDER_BRAND_CATCHTHAT;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>RECORDER_BRAND_CATCHTHAT;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
     <Text Include="README.md" />
@@ -439,9 +455,12 @@ xcopy /Y  $(TargetPath) $(SolutionDir)runtime\bin\64bit</Command>
     </ProjectReference>
   </ItemGroup>
   <ItemGroup>
-    <Manifest Include="ascent-obs.manifest" />
+    <Manifest Include="$(RecorderManifest)" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="CheckRecorderBrand" BeforeTargets="PrepareForBuild" Condition="'$(RecorderBrand)'!='' And '$(RecorderBrand)'!='Ascent' And '$(RecorderBrand)'!='CatchThat'">
+    <Error Text="RecorderBrand must be Ascent or CatchThat, not '$(RecorderBrand)'" />
+  </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
 </Project>

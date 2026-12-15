@@ -17,6 +17,7 @@
 
 #include "d3d11-subsystem.hpp"
 #include "d3d11-shaderprocessor.hpp"
+#include "shader-cache-path.hpp"
 #include <graphics/vec2.h>
 #include <graphics/vec3.h>
 #include <graphics/matrix3.h>
@@ -234,8 +235,7 @@ void gs_shader::Compile(const char *shaderString, const char *file,
 	uint64_t hash = fnv1a_hash(shaderString, shaderStrLen);
 	snprintf(hashstr, sizeof(hashstr), "%02llx", hash);
 
-	BPtr program_data =
-		os_get_program_data_path_ptr("obs-studio/shader-cache");
+	BPtr program_data = shader_cache_path();
 	auto cachePath = filesystem::u8path(program_data.Get()) / hashstr;
 	// Increment if on-disk format changes
 	cachePath += ".v2";

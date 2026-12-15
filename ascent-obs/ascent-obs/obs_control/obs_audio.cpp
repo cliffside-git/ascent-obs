@@ -1,5 +1,6 @@
 #pragma once
 #include "obs_audio.h"
+#include <util/recorder-brand.h>
 #include "advanced_output.h"
 #include "obs_audio_source_control.h"
 #include "obs_utils.h"
@@ -23,8 +24,8 @@ const char kAudioCaptureSourceNew[] = "wasapi_process_output_capture";
 const int kOutputAudioChannelId = 1;
 const int kInputAudioChannelId = 3;
 
-const char* kDesktopDefaultAutioDeviceName = "ascentobs desktop device";
-const char* kMicAutioDeviceName = "ascentobs mic";
+const char* kDesktopDefaultAutioDeviceName = RECORDER_FILE_PREFIX "obs desktop device";
+const char* kMicAutioDeviceName = RECORDER_FILE_PREFIX "obs mic";
 
 const char* kAudioProccessPlugin = "audio_capture_process";
 const char* kAudioSampleRate = "sample_rate";

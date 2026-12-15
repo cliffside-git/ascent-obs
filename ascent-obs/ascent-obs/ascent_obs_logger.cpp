@@ -10,15 +10,15 @@
 #include "util//lexer.h"
 #include <util/util.hpp>
 #include <util/platform.h>
+#include <util/recorder-brand.h>
 #include <windows.h>
 #include <dbghelp.h>
 #include "command_line.h"
 #include "switches.h"
 #include <chrono>
 
-#define LOG_FOLDER_PATH "Ascent/logs/recorder"
-#define CRASHDUMP_FOLDER_PATH "Ascent/logs/../crashes/ascent-obs/"
-#define LOG_FILE_PREFIX "ascent-obs-"
+#define LOG_FOLDER_PATH RECORDER_DATA_DIR "/logs/recorder"
+#define LOG_FILE_PREFIX RECORDER_FILE_PREFIX "-obs-"
 #define MAX_LOGS_COUNT 10
 
 #define MAX_REPEATED_LINES 30
@@ -276,7 +276,7 @@ static void main_crash_handler(void* exception_ptr, const char *format, va_list 
 
   logFile << "\n";
   logFile << "*****************************************************************" << "\n";
-  logFile << "*********************** ASCENT-OBS Crashed ********************" << "\n";
+  logFile << "*********************** " RECORDER_CRASH_TITLE " Crashed ********************" << "\n";
   logFile << "*****************************************************************" << "\n";
 
   char *text = new char[MAX_CRASH_REPORT_SIZE];

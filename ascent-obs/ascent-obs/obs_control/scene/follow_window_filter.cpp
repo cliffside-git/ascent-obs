@@ -1,4 +1,5 @@
 #include "obs_control/scene/follow_window_filter.h"
+#include <util/recorder-brand.h>
 
 #include <algorithm>
 #include <atomic>
@@ -375,7 +376,7 @@ FrameFacts QueryFrame(obs_source_t* parent) {
 }
 
 const char* GetName(void*) {
-  return "Ascent follow window";
+  return RECORDER_NAME " follow window";
 }
 
 void* Create(obs_data_t* settings, obs_source_t* source) {
@@ -593,7 +594,7 @@ obs_source_t* CreateFilter(uint64_t hwnd, int64_t monitor_handle,
   obs_data_set_bool(settings, kSettingDesktopFront, desktop_front);
   obs_data_set_bool(settings, kSettingStretch, stretch);
   obs_source_t* filter = obs_source_create_private(
-      kFilterId, "ascent follow window", settings);
+      kFilterId, RECORDER_FILE_PREFIX " follow window", settings);
   obs_data_release(settings);
   if (filter && !FilterOf(filter)) {
     obs_source_release(filter);

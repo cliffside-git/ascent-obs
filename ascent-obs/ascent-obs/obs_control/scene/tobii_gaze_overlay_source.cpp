@@ -1,4 +1,5 @@
 #include "obs_control/scene/tobii_gaze_overlay_source.h"
+#include <util/recorder-brand.h>
 #include "obs_control/settings.h"
 #include <windows.h>
 
@@ -54,7 +55,7 @@ bool GazeOverlaySource::Create(OBSData& data,
 
   source_.reset(new SourceContext(
       obs_source_create("game_capture",
-                        "Ascent Tobii gaze capture",
+                        RECORDER_NAME " Tobii gaze capture",
                         game_settings,
                         nullptr)));
 

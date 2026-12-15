@@ -210,7 +210,7 @@ function(_target_install_obs target)
     # ASCENT_EDIT_START: Handle special case for graphics-hook target
     set(target_name "${target}32")
     if(target STREQUAL "graphics-hook")
-      set(target_name "ascent-graphics-hook32")
+      set(target_name "${RECORDER_FILE_PREFIX}-graphics-hook32")
     endif()
     
     set(target_file "${32bit_project_path}/$<CONFIG>/${target_name}.${suffix}")

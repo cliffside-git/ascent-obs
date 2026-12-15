@@ -8,23 +8,33 @@
 
 #include "hook-helpers.h"
 
-#define EVENT_CAPTURE_RESTART L"Ascent_CaptureHook_Restart"
-#define EVENT_CAPTURE_STOP    L"Ascent_CaptureHook_Stop"
+/* Names our own hook shares with the recorder, per product, so Ascent's and
+ * CatchThat's hooks never answer each other inside one game. */
+#ifdef RECORDER_BRAND_CATCHTHAT
+#define HOOK_OBJECT_PREFIX    "CatchThat_CaptureHook_"
+#define HOOK_OBJECT_PREFIX_W  L"CatchThat_CaptureHook_"
+#else
+#define HOOK_OBJECT_PREFIX    "Ascent_CaptureHook_"
+#define HOOK_OBJECT_PREFIX_W  L"Ascent_CaptureHook_"
+#endif
 
-#define EVENT_HOOK_READY      L"Ascent_CaptureHook_HookReady"
-#define EVENT_HOOK_EXIT       L"Ascent_CaptureHook_Exit"
+#define EVENT_CAPTURE_RESTART HOOK_OBJECT_PREFIX_W L"Restart"
+#define EVENT_CAPTURE_STOP    HOOK_OBJECT_PREFIX_W L"Stop"
 
-#define EVENT_HOOK_INIT       L"Ascent_CaptureHook_Initialize"
+#define EVENT_HOOK_READY      HOOK_OBJECT_PREFIX_W L"HookReady"
+#define EVENT_HOOK_EXIT       HOOK_OBJECT_PREFIX_W L"Exit"
 
-#define WINDOW_HOOK_KEEPALIVE L"Ascent_CaptureHook_KeepAlive"
+#define EVENT_HOOK_INIT       HOOK_OBJECT_PREFIX_W L"Initialize"
 
-#define MUTEX_TEXTURE1        L"Ascent_CaptureHook_TextureMutex1"
-#define MUTEX_TEXTURE2        L"Ascent_CaptureHook_TextureMutex2"
+#define WINDOW_HOOK_KEEPALIVE HOOK_OBJECT_PREFIX_W L"KeepAlive"
 
-#define SHMEM_HOOK_INFO       L"Ascent_CaptureHook_HookInfo"
-#define SHMEM_TEXTURE         L"Ascent_CaptureHook_Texture"
+#define MUTEX_TEXTURE1        HOOK_OBJECT_PREFIX_W L"TextureMutex1"
+#define MUTEX_TEXTURE2        HOOK_OBJECT_PREFIX_W L"TextureMutex2"
 
-#define PIPE_NAME             "Ascent_CaptureHook_Pipe"
+#define SHMEM_HOOK_INFO       HOOK_OBJECT_PREFIX_W L"HookInfo"
+#define SHMEM_TEXTURE         HOOK_OBJECT_PREFIX_W L"Texture"
+
+#define PIPE_NAME             HOOK_OBJECT_PREFIX "Pipe"
 
 #define SWITCH_TO_SHM_CAPTURE_FALLBACK_TIMEUOT 10000 // 10 second
 

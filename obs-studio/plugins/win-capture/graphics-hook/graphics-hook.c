@@ -887,7 +887,11 @@ void capture_free(void)
 	dxgi_owns_capture = false;
 }
 
+#ifdef RECORDER_BRAND_CATCHTHAT
+#define HOOK_NAME L"catchthat_graphics_hook_dup_mutex"
+#else
 #define HOOK_NAME L"ascent_graphics_hook_dup_mutex"
+#endif
 
 static inline HANDLE open_mutex_plus_id(const wchar_t *name, DWORD id)
 {

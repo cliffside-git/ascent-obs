@@ -5,6 +5,18 @@ if(CMAKE_HOST_SYSTEM_NAME MATCHES "(Darwin)" OR OBS_CMAKE_VERSION VERSION_GREATE
 
   project(obs-studio VERSION ${OBS_VERSION_CANONICAL})
 
+  # ASCENT_EDIT_START: recorder brand (libobs/util/recorder-brand.h)
+  set(RECORDER_BRAND "Ascent" CACHE STRING "Product this recorder is built for: Ascent or CatchThat")
+  if(RECORDER_BRAND STREQUAL "CatchThat")
+    set(RECORDER_FILE_PREFIX catchthat)
+    add_compile_definitions(RECORDER_BRAND_CATCHTHAT)
+  elseif(RECORDER_BRAND STREQUAL "Ascent")
+    set(RECORDER_FILE_PREFIX ascent)
+  else()
+    message(FATAL_ERROR "RECORDER_BRAND must be Ascent or CatchThat, not '${RECORDER_BRAND}'")
+  endif()
+  # ASCENT_EDIT_END: recorder brand
+
   if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/32bit/projects.cmake")
     return()

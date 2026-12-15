@@ -1,4 +1,5 @@
 #include "obs_control/advanced_output.h"
+#include <util/recorder-brand.h>
 
 #include <algorithm>
 #include <util/platform.h>
@@ -457,7 +458,7 @@ bool AdvancedOutput::ResetOutputSetting(OBSData& output_settings,
   obs_output_t* file_output = file_output_;
   if (file_output == nullptr) {
     file_output_ = obs_output_create(file_outout_id,
-      "Ascent Output",
+      RECORDER_NAME " Output",
       nullptr,
       nullptr);
 

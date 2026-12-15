@@ -145,8 +145,8 @@ static inline bool file_exists(const wchar_t *path)
  * now ship under obs/, can never be copied over a real OBS install's copy.) */
 char *get_hook_path(bool b64)
 {
-	return obs_module_file(b64 ? "ascent-graphics-hook64.dll"
-				   : "ascent-graphics-hook32.dll");
+	return obs_module_file(b64 ? RECORDER_FILE_PREFIX "-graphics-hook64.dll"
+				   : RECORDER_FILE_PREFIX "-graphics-hook32.dll");
 }
 
 /* OBS's unmodified hook is copied to a folder of our own, never OBS's
@@ -154,7 +154,11 @@ char *get_hook_path(bool b64)
  * sandboxed (AppContainer) games read it, and keeps the recorder library
  * folder free of a DLL a game holds open, so library updates never fail on
  * it. The copy keeps OBS's signature (Authenticode covers content, not path). */
+#ifdef RECORDER_BRAND_CATCHTHAT
+#define OBS_HOOK_PROGRAMDATA_DIR L"catchthat-obs-hook\\"
+#else
 #define OBS_HOOK_PROGRAMDATA_DIR L"ascent-obs-hook\\"
+#endif
 
 static bool programdata_obs64_hook_exists = false;
 static bool programdata_obs32_hook_exists = false;

@@ -8,6 +8,7 @@
 
 #include <obs-module.h>
 #include <util/platform.h>
+#include <util/recorder-brand.h>
 #include <graphics/matrix4.h>
 
 #include <stdbool.h>
@@ -177,7 +178,7 @@ static const struct mouse_rect MOUSE_LAYOUT[] = {
 static const char *ascent_input_overlay_get_name(void *unused)
 {
 	UNUSED_PARAMETER(unused);
-	return "Ascent Input Overlay";
+	return RECORDER_NAME " Input Overlay";
 }
 
 static void ascent_input_overlay_get_defaults(obs_data_t *settings)
@@ -205,7 +206,7 @@ static bool open_shmem(struct ascent_input_overlay *ctx)
 	                            ASCENT_INPUT_OVERLAY_SHMEM_NAME);
 	if (!m) {
 		blog(LOG_WARNING,
-		     "[ascent-input-overlay] OpenFileMappingW failed (err=%lu); "
+		     "[" RECORDER_FILE_PREFIX "-input-overlay] OpenFileMappingW failed (err=%lu); "
 		     "is the desktop app running?",
 		     GetLastError());
 		return false;
@@ -215,7 +216,7 @@ static bool open_shmem(struct ascent_input_overlay *ctx)
 	                           sizeof(ascent_input_overlay_state_t));
 	if (!view) {
 		blog(LOG_WARNING,
-		     "[ascent-input-overlay] MapViewOfFile failed (err=%lu)",
+		     "[" RECORDER_FILE_PREFIX "-input-overlay] MapViewOfFile failed (err=%lu)",
 		     GetLastError());
 		CloseHandle(m);
 		return false;
@@ -224,7 +225,7 @@ static bool open_shmem(struct ascent_input_overlay *ctx)
 	const ascent_input_overlay_state_t *s = view;
 	if (s->magic != ASCENT_INPUT_OVERLAY_MAGIC) {
 		blog(LOG_WARNING,
-		     "[ascent-input-overlay] magic mismatch: got 0x%08x, "
+		     "[" RECORDER_FILE_PREFIX "-input-overlay] magic mismatch: got 0x%08x, "
 		     "expected 0x%08x",
 		     s->magic, ASCENT_INPUT_OVERLAY_MAGIC);
 		UnmapViewOfFile(view);
@@ -233,7 +234,7 @@ static bool open_shmem(struct ascent_input_overlay *ctx)
 	}
 	if (s->version != ASCENT_INPUT_OVERLAY_VERSION) {
 		blog(LOG_WARNING,
-		     "[ascent-input-overlay] version mismatch: got %u, "
+		     "[" RECORDER_FILE_PREFIX "-input-overlay] version mismatch: got %u, "
 		     "expected %u",
 		     s->version, ASCENT_INPUT_OVERLAY_VERSION);
 		UnmapViewOfFile(view);
@@ -243,7 +244,7 @@ static bool open_shmem(struct ascent_input_overlay *ctx)
 
 	ctx->mapping = m;
 	ctx->state = s;
-	blog(LOG_INFO, "[ascent-input-overlay] connected to shmem");
+	blog(LOG_INFO, "[" RECORDER_FILE_PREFIX "-input-overlay] connected to shmem");
 	return true;
 }
 
@@ -469,7 +470,7 @@ static bool load_font_atlas(void)
 
 	if (!ttf_data) {
 		blog(LOG_WARNING,
-		     "[ascent-input-overlay] no system font found — labels disabled");
+		     "[" RECORDER_FILE_PREFIX "-input-overlay] no system font found — labels disabled");
 		return false;
 	}
 
@@ -478,7 +479,7 @@ static bool load_font_atlas(void)
 	if (!stbtt_PackBegin(&pack, atlas, ATLAS_W, ATLAS_H, 0, 1, NULL)) {
 		bfree(atlas);
 		bfree(ttf_data);
-		blog(LOG_WARNING, "[ascent-input-overlay] stbtt_PackBegin failed");
+		blog(LOG_WARNING, "[" RECORDER_FILE_PREFIX "-input-overlay] stbtt_PackBegin failed");
 		return false;
 	}
 	stbtt_PackSetOversampling(&pack, 2, 2); // softer AA
@@ -492,7 +493,7 @@ static bool load_font_atlas(void)
 		bfree(atlas);
 		bfree(ttf_data);
 		blog(LOG_WARNING,
-		     "[ascent-input-overlay] failed to pack font into atlas");
+		     "[" RECORDER_FILE_PREFIX "-input-overlay] failed to pack font into atlas");
 		return false;
 	}
 
@@ -516,7 +517,7 @@ static bool load_font_atlas(void)
 
 	if (!g_atlas_tex) {
 		blog(LOG_WARNING,
-		     "[ascent-input-overlay] failed to upload glyph atlas to GPU");
+		     "[" RECORDER_FILE_PREFIX "-input-overlay] failed to upload glyph atlas to GPU");
 		return false;
 	}
 
@@ -524,7 +525,7 @@ static bool load_font_atlas(void)
 	// metrics, so we can tell whether packing actually produced bitmaps.
 	const stbtt_packedchar *w = &g_packed['W' - ATLAS_FIRST_CHAR];
 	blog(LOG_INFO,
-	     "[ascent-input-overlay] glyph atlas loaded "
+	     "[" RECORDER_FILE_PREFIX "-input-overlay] glyph atlas loaded "
 	     "(W rect=[%d,%d..%d,%d] xadv=%.1f ascent=%.1f descent=%.1f)",
 	     w->x0, w->y0, w->x1, w->y1, w->xadvance,
 	     g_font_ascent_px, g_font_descent_px);
@@ -647,7 +648,7 @@ static gs_effect_t *load_effect_file(const char *name)
 	char *path = obs_module_file(name);
 	if (!path) {
 		blog(LOG_ERROR,
-		     "[ascent-input-overlay] effect '%s' not found in module data",
+		     "[" RECORDER_FILE_PREFIX "-input-overlay] effect '%s' not found in module data",
 		     name);
 		return NULL;
 	}
@@ -657,14 +658,14 @@ static gs_effect_t *load_effect_file(const char *name)
 	bfree(path);
 	if (!e) {
 		blog(LOG_ERROR,
-		     "[ascent-input-overlay] failed to compile effect '%s'", name);
+		     "[" RECORDER_FILE_PREFIX "-input-overlay] failed to compile effect '%s'", name);
 	}
 	return e;
 }
 
 bool obs_module_load(void)
 {
-	g_effect = load_effect_file("ascent-input-overlay.effect");
+	g_effect = load_effect_file(RECORDER_FILE_PREFIX "-input-overlay.effect");
 	if (!g_effect)
 		return false;
 
@@ -673,7 +674,7 @@ bool obs_module_load(void)
 	g_param_radius  = gs_effect_get_param_by_name(g_effect, "radius");
 	g_param_outline = gs_effect_get_param_by_name(g_effect, "outline_thickness");
 
-	g_glyph_effect = load_effect_file("ascent-input-overlay-glyph.effect");
+	g_glyph_effect = load_effect_file(RECORDER_FILE_PREFIX "-input-overlay-glyph.effect");
 	if (g_glyph_effect) {
 		g_glyph_param_image = gs_effect_get_param_by_name(g_glyph_effect, "image");
 		g_glyph_param_color = gs_effect_get_param_by_name(g_glyph_effect, "color");
@@ -685,7 +686,7 @@ bool obs_module_load(void)
 	}
 
 	obs_register_source(&ascent_input_overlay_info);
-	blog(LOG_INFO, "[ascent-input-overlay] module loaded");
+	blog(LOG_INFO, "[" RECORDER_FILE_PREFIX "-input-overlay] module loaded");
 	return true;
 }
 
@@ -705,5 +706,5 @@ void obs_module_unload(void)
 		g_effect = NULL;
 	}
 	obs_leave_graphics();
-	blog(LOG_INFO, "[ascent-input-overlay] module unloaded");
+	blog(LOG_INFO, "[" RECORDER_FILE_PREFIX "-input-overlay] module unloaded");
 }

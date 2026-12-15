@@ -1,9 +1,10 @@
 #include "obs_qa_flags.h"
+#include <util/recorder-brand.h>
 #include "util/windows/win-registry.h"
 
 //-----------------------------------------------------------------------------
 
-#define OBS_SUB_KEY   "SOFTWARE\\AscentQA\\OBS"
+#define OBS_SUB_KEY   RECORDER_QA_KEY
 #define ENCODER_CODE  "EncoderCode"
 
 //-----------------------------------------------------------------------------

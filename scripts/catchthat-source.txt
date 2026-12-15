@@ -1,0 +1,18 @@
+CatchThat OBS
+=============
+
+CatchThat OBS, the recorder in this folder, is a modified version of OBS
+Studio. It is free software licensed under the GNU General Public License,
+version 2 or later. The licence text is in LICENSE.txt beside this file.
+
+Source code for exactly this build:
+  https://github.com/cliffside-git/ascent-obs/tree/@COMMIT@
+  built with RECORDER_BRAND=CatchThat and RecorderBrand=CatchThat
+
+OBS Studio itself: https://github.com/obsproject/obs-studio
+
+On request we will also provide a copy of that source on a physical medium
+for no more than the cost of making it: ask CatchThat support.
+
+"OBS" and "OBS Studio" are trademarks of Wizards of OBS, LLC. CatchThat is not
+affiliated with or endorsed by the OBS Project.
