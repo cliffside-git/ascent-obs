@@ -24,6 +24,7 @@
 #include "audio-helpers.h"
 #include "nt-stuff.h"
 #include "hook-share.h" // ASCENT_EDIT: OBS hook sharing
+#include "hdr-probe.h" // ASCENT_EDIT: HDR games through the hook
 
 #if defined(_WIN32) || defined(_WIN64) //WINDOWS
 #include <windows.h>
@@ -214,6 +215,13 @@ struct game_capture {
 	gs_texture_t *extra_texture;
 	gs_texrender_t *extra_texrender;
 	bool is_10a2_2100pq;
+	// ASCENT_EDIT_START: HDR games through the hook
+	struct hdr_probe hdr_probe;
+	/* SDR white in nits of the game's screen while it has HDR on, else 0 */
+	float hdr_screen_white;
+	float hdr_screen_check_time;
+	bool hdr_output;
+	// ASCENT_EDIT_END: HDR games through the hook
 	bool linear_sample;
 	struct hook_info *global_hook_info;
 	HANDLE keepalive_mutex;
@@ -531,6 +539,9 @@ static void stop_capture_with_error(struct game_capture *gc, const char *error)
 	gc->extra_texture = NULL;
 	gs_texture_destroy(gc->texture);
 	gc->texture = NULL;
+	// ASCENT_EDIT: HDR games through the hook (the answer stays: the same
+	// game is hooked again after a stop)
+	hdr_probe_restart(&gc->hdr_probe);
 	obs_leave_graphics();
 
 	if (gc->active)
@@ -615,6 +626,7 @@ static void game_capture_destroy(void *data)
 
 	obs_enter_graphics();
 	cursor_data_free(&gc->cursor_data);
+	hdr_probe_free(&gc->hdr_probe); // ASCENT_EDIT: HDR games
 	obs_leave_graphics();
 
 	dstr_free(&gc->title);
@@ -696,6 +708,69 @@ static inline int s_cmp(const char *str1, const char *str2)
 
 	return strcmp(str1, str2);
 }
+
+// ASCENT_EDIT_START: HDR games through the hook
+/* what the screen said about this game's 10-bit frames */
+static inline bool hdr_reads_pq(const struct game_capture *gc)
+{
+	return gc->hdr_screen_white > 0.f &&
+	       gc->hdr_probe.reading == HDR_READING_PQ;
+}
+
+/* The hook's frames hold HDR and the recording doesn't: the source scales
+ * them itself (hdr_sdr_multiplier) and passes for an SDR one. */
+static inline bool hdr_into_sdr(const struct game_capture *gc,
+				enum gs_color_format format)
+{
+	return gc->hdr_screen_white > 0.f && !gc->hdr_output &&
+	       (format == GS_RGBA16F ||
+		(format == GS_R10G10B10A2 && gc->is_10a2_2100pq));
+}
+
+static void hdr_tick(struct game_capture *gc, float seconds)
+{
+	const HWND hook_window =
+		(HWND)(uintptr_t)gc->global_hook_info->window;
+	const HWND window = IsWindow(hook_window) ? hook_window : gc->window;
+	if (!gc->texture || !window)
+		return;
+
+	const enum gs_color_format format =
+		gs_texture_get_color_format(gc->texture);
+	if (format != GS_R10G10B10A2 && format != GS_RGBA16F)
+		return;
+
+	gc->hdr_screen_check_time -= seconds;
+	if (gc->hdr_screen_check_time <= 0.f) {
+		const HMONITOR monitor =
+			MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+		const float white =
+			gs_is_monitor_hdr(monitor)
+				? gs_get_monitor_sdr_white_level(monitor)
+				: 0.f;
+		struct obs_video_info ovi;
+		gc->hdr_output = obs_get_video_info(&ovi) &&
+				 (ovi.colorspace == VIDEO_CS_2100_PQ ||
+				  ovi.colorspace == VIDEO_CS_2100_HLG);
+		if (white != gc->hdr_screen_white) {
+			info("[hdr] the game's screen: HDR %s, SDR white %.0f nits",
+			     white > 0.f ? "on" : "off or unknown", white);
+			/* HDR switched on or off changes what the game draws */
+			if (white <= 0.f || gc->hdr_screen_white <= 0.f)
+				hdr_probe_restart(&gc->hdr_probe);
+			gc->hdr_screen_white = white;
+		}
+		gc->hdr_screen_check_time = 1.f;
+	}
+
+	if (format == GS_R10G10B10A2 && gc->hdr_screen_white > 0.f &&
+	    !gc->config.is_10a2_2100pq)
+		hdr_probe_tick(&gc->hdr_probe, gc->texture,
+			       gc->global_hook_info->flip, window,
+			       gc->process_id, gc->hdr_screen_white, seconds);
+	gc->is_10a2_2100pq = gc->config.is_10a2_2100pq || hdr_reads_pq(gc);
+}
+// ASCENT_EDIT_END: HDR games through the hook
 
 static inline bool capture_needs_reset(struct game_capture_config *cfg1,
 				       struct game_capture_config *cfg2)
@@ -839,7 +914,9 @@ static void game_capture_update(void *data, obs_data_t *settings)
 	gc->retry_interval = DEFAULT_RETRY_INTERVAL *
 			     hook_rate_to_float(gc->config.hook_rate);
 	gc->wait_for_target_startup = false;
-	gc->is_10a2_2100pq = gc->config.is_10a2_2100pq;
+	// ASCENT_EDIT: HDR games through the hook (a focus change updates the
+	// settings too; it must not drop what the screen told us)
+	gc->is_10a2_2100pq = gc->config.is_10a2_2100pq || hdr_reads_pq(gc);
 
 	dstr_free(&gc->title);
 	dstr_free(&gc->class);
@@ -2856,6 +2933,14 @@ static void game_capture_tick(void *data, float seconds)
 		}
 		if (result == CAPTURE_SUCCESS) {
 			gc->capturing = start_capture(gc);
+			// ASCENT_EDIT_START: HDR games through the hook
+			if (gc->capturing) {
+				obs_enter_graphics();
+				hdr_probe_restart(&gc->hdr_probe);
+				obs_leave_graphics();
+				gc->hdr_screen_check_time = 0.f;
+			}
+			// ASCENT_EDIT_END: HDR games through the hook
 			// ASCENT_EDIT_START: OBS hook sharing
 			if (gc->capturing && is_obs_flavor(gc)) {
 				gc->seen_map_id = opening_map_id;
@@ -2968,6 +3053,14 @@ static void game_capture_tick(void *data, float seconds)
 		// ASCENT_EDIT: OBS hook sharing
 		if (is_obs_flavor(gc) && capture_valid(gc))
 			check_shared_capture(gc);
+		// ASCENT_EDIT_START: HDR games through the hook
+		/* tabbed out in the middle of a look: let go of the screen */
+		if (gc->pause && gc->hdr_probe.duplicator) {
+			obs_enter_graphics();
+			hdr_probe_restart(&gc->hdr_probe);
+			obs_leave_graphics();
+		}
+		// ASCENT_EDIT_END: HDR games through the hook
 		if (!capture_valid(gc)) {
 			info("capture window no longer exists, "
 			     "terminating capture");
@@ -2978,6 +3071,14 @@ static void game_capture_tick(void *data, float seconds)
 				gc->copy_texture(gc);
 				obs_leave_graphics();
 			}
+
+			// ASCENT_EDIT_START: HDR games through the hook
+			if (gc->capturing && gc->global_hook_info) {
+				obs_enter_graphics();
+				hdr_tick(gc, seconds);
+				obs_leave_graphics();
+			}
+			// ASCENT_EDIT_END: HDR games through the hook
 
 			if (gc->config.cursor) {
 				DPI_AWARENESS_CONTEXT previous = NULL;
@@ -3055,6 +3156,9 @@ static void game_capture_render(void *data, gs_effect_t *unused)
 		allow_transparency ? OBS_EFFECT_DEFAULT : OBS_EFFECT_OPAQUE);
 
 	gs_texture_t *texture = gc->texture;
+	// ASCENT_EDIT: HDR games through the hook
+	const bool into_sdr =
+		hdr_into_sdr(gc, gs_texture_get_color_format(texture));
 	enum gs_color_space source_space = GS_CS_SRGB;
 	bool is_10a2_compressed = false;
 	if (gs_texture_get_color_format(texture) == GS_R10G10B10A2) {
@@ -3245,6 +3349,24 @@ static void game_capture_render(void *data, gs_effect_t *unused)
 			multiplier = 80.f / obs_get_video_sdr_white_level();
 		}
 	}
+
+	// ASCENT_EDIT_START: HDR games through the hook
+	if (into_sdr) {
+		const bool to_scrgb = current_space == GS_CS_709_SCRGB;
+		const float video_white = obs_get_video_sdr_white_level();
+		linear_sample = true;
+		tech_name = is_10a2_compressed ? "DrawPQ" : "DrawMultiply";
+		if (source_space == GS_CS_709_EXTENDED && !is_10a2_compressed)
+			/* the pass above took PQ to linear, 1.0 being the
+			 * video's white */
+			multiplier = video_white / gc->hdr_screen_white *
+				     (to_scrgb ? video_white / 80.f : 1.f);
+		else
+			multiplier = hdr_sdr_multiplier(
+				is_10a2_compressed, gc->hdr_screen_white,
+				to_scrgb, video_white);
+	}
+	// ASCENT_EDIT_END: HDR games through the hook
 
 	while (gs_effect_loop(effect, tech_name)) {
 		const bool previous = gs_framebuffer_srgb_enabled();
@@ -3546,7 +3668,10 @@ game_capture_get_color_space(void *data, size_t count,
 	if (gc->texture) {
 		const enum gs_color_format format =
 			gs_texture_get_color_format(gc->texture);
-		if (((format == GS_R10G10B10A2) && gc->is_10a2_2100pq) ||
+		// ASCENT_EDIT: HDR games through the hook
+		if (hdr_into_sdr(gc, format)) {
+			capture_space = GS_CS_SRGB_16F;
+		} else if (((format == GS_R10G10B10A2) && gc->is_10a2_2100pq) ||
 		    (format == GS_RGBA16F)) {
 			for (size_t i = 0; i < count; ++i) {
 				if (preferred_spaces[i] == GS_CS_709_SCRGB)

@@ -56,6 +56,9 @@ target_sources(
           duplicator-monitor-capture.c
           game-capture-file-init.c
           game-capture.c
+          hdr-probe.c
+          hdr-probe.h
+          hdr-read.h
           hook-profile.h
           hook-share.h
           hook-signer.c
