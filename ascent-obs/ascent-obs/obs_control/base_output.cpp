@@ -142,6 +142,18 @@ void BaseOutput::FillRecordingStat(obs_data_t* data) {
     percentage_dropped = (double)dropped / (double)total_frames * 100.0;
   }
 
+  // frames the encoder skipped (encoding lag) since this output started;
+  // libobs resets the counter when video goes idle -> active, so a value
+  // below the start mark means it was reset after we started
+  uint32_t skipped_now = video_output_get_skipped_frames(obs_get_video());
+  uint32_t skipped = skipped_now >= skipped_frames_at_start_ ?
+    skipped_now - skipped_frames_at_start_ : skipped_now;
+
+  double percentage_skipped = 0.0f;
+  if (skipped && total_frames) {
+    percentage_skipped = (double)skipped / (double)total_frames * 100.0;
+  }
+
   obs_data_set_obj(data, "system_info", advanced_output_->system_game_info_);
   obs_data_set_int(data, "percentage_lagged", (int)(percentage_lagged));
   obs_data_set_int(data, "drawn", drawn);
@@ -149,6 +161,8 @@ void BaseOutput::FillRecordingStat(obs_data_t* data) {
   obs_data_set_int(data, "dropped", dropped);
   obs_data_set_int(data, "total_frames", total_frames);
   obs_data_set_int(data, "percentage_dropped", (int)(percentage_dropped));
+  obs_data_set_int(data, "skipped", skipped);
+  obs_data_set_int(data, "percentage_skipped", (int)(percentage_skipped));
 }
 
 void BaseOutput::Stop(bool force) {
