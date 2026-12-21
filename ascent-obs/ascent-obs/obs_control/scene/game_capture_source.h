@@ -1,6 +1,7 @@
 #ifndef ASCENTOBS_OBS_CONTROL_GAME_CAPTURE_SOURCE_H_
 #define ASCENTOBS_OBS_CONTROL_GAME_CAPTURE_SOURCE_H_
 
+#include <atomic>
 #include <string>
 
 #include "obs_control/scene/source.h"
@@ -40,6 +41,8 @@ public:
   const bool did_start_capture() { return did_start_capture_; }
 
   int game_process_id() { return game_process_id_; }
+  bool verify_picture() const { return verify_picture_; }
+  bool shared_memory() const { return shared_memory_.load(); }
 
   void RefreshTransform();
 
@@ -61,6 +64,8 @@ private:
   OBSSignal capture_state_signal_;
   int game_process_id_;
   bool foreground_;
+  bool verify_picture_ = false;
+  std::atomic<bool> shared_memory_{false};
   bool compatibility_mode_;
   bool capture_game_cursor_;
   bool did_start_capture_;

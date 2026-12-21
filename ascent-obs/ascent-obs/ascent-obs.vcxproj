@@ -354,6 +354,7 @@ xcopy /Y  $(TargetPath) $(SolutionDir)runtime\bin\64bit</Command>
     <ClInclude Include="obs_control\obs_audio_process_capture.h" />
     <ClInclude Include="obs_control\obs_audio_source_control.h" />
     <ClInclude Include="obs_control\obs_control_communications.h" />
+    <ClInclude Include="obs_control\game_picture_watch.h" />
     <ClInclude Include="obs_control\obs_display_tester.h" />
     <ClInclude Include="obs_control\obs_utils.h" />
     <ClInclude Include="obs_control\record_output.h" />
