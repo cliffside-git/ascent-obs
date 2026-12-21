@@ -662,6 +662,16 @@ bool OBS::InitScene(OBSData& scene_settings, OBSData& error_result) {
     return false;
   }
 
+  if (display_tester_) {
+    // Only the native, window-only fallback. The graphics thread never
+    // dereferences window_source_ while a follow-window upgrade replaces it.
+    const bool verify_window = capture_window && !capture_monitor && !game_capture &&
+        obs_data_get_bool(window_source, "verify_game_picture");
+    display_tester_->WatchWindow(verify_window
+        ? reinterpret_cast<HWND>(settings::ParseHandle(window_source, "window_handle"))
+        : nullptr);
+  }
+
   // create BRB only when monitor capture is off
   SET_OBS_DATA(brb_source, obs_data_get_obj(
     scene_settings,
@@ -1894,6 +1904,8 @@ void OBS::FinishSourceSwap(bool ok, const char* reason) {
     if (window_source_->source_scene_item()) {
       obs_sceneitem_remove(window_source_->source_scene_item());
     }
+    if (display_tester_)
+      display_tester_->WatchWindow(nullptr);
     window_source_.reset();
   }
   UpdateSourcesVisiblity(true, false);
@@ -1932,6 +1944,8 @@ void OBS::ReleaseRetainedSourcesForMonitorPrimary() {
     if (window_source_->source_scene_item()) {
       obs_sceneitem_remove(window_source_->source_scene_item());
     }
+    if (display_tester_)
+      display_tester_->WatchWindow(nullptr);
     window_source_.reset();
   }
 }
@@ -2001,7 +2015,7 @@ bool OBS::InitGameSource(OBSData& game_setting,
 
   foreground = game_source_->foreground();
 
-  if (!game_source_->compatibility_mode() && foreground &&
+  if ((game_source_->verify_picture() || !game_source_->compatibility_mode()) && foreground &&
     game_source_->did_start_capture()) {
     blog(LOG_INFO, "Game capture stated: starting SHT TestStarting");
     if (display_tester_.get()) {
@@ -2099,7 +2113,8 @@ void OBS::UpdateSourcesVisiblity(bool game_in_foreground,
         !game_in_foreground ? brb_source_.get() : new_visible_source;
     }
 
-    if (game_source_->IsVisible() && !game_source_->compatibility_mode() &&
+    if (game_source_->IsVisible() &&
+        (game_source_->verify_picture() || !game_source_->compatibility_mode()) &&
         game_source_->did_start_capture() && display_tester_.get()) {
       display_tester_->Register(OBSDisplayTester::TestSouceTypeGame);
     }
@@ -2225,6 +2240,18 @@ void OBS::StopRecordingOnGameSourceExit() {
 //////////////////////////////////////////////////////////////////////////
 // OBSDisplayTester::Delefate
 //------------------------------------------------------------------------------
+void OBS::OnGamePictureLost(uint64_t black_ms, bool warn_only) {
+  // Independent of SWITCHABLE_DEVICE_DETECTED, which can be consumed
+  // before the desktop arms its watcher and is only sent once per game.
+  blog(LOG_WARNING, "Game picture remained black for %llu ms", black_ms);
+  if (communications_) {
+    CREATE_OBS_DATA(data);
+    obs_data_set_int(data, "black_ms", static_cast<long long>(black_ms));
+    communications_->Send(warn_only ? protocol::events::GAME_PICTURE_WARNING
+                                    : protocol::events::GAME_PICTURE_LOST, data);
+  }
+}
+
 void OBS::OnBlackTextureDetected(OBSDisplayTester::TestSouceType type) {
   switch (type) {
     case obs_control::OBSDisplayTester::TestSouceTypeGame:
@@ -2234,7 +2261,9 @@ void OBS::OnBlackTextureDetected(OBSDisplayTester::TestSouceType type) {
 
       }
       NotifyPossibleSwitchableDevices();
-
+      // A successful re-hook can still feed black pixels. Keep sampling.
+      if (game_source_ && game_source_->verify_picture())
+        return;
     } break;
     case obs_control::OBSDisplayTester::TestSouceTypeMonitor:
     {
@@ -2337,8 +2366,9 @@ void OBS::HandleGameCaptureStateChanged(bool capturing,
   if (advanced_output_) {
     if (capturing) {
       if (compatibility_mode) {
-        // obs auto switch to shared memory
-        StopDisplayTest();
+        // Older desktops only handle the initial compatibility switch.
+        if (!game_source_ || !game_source_->verify_picture())
+          StopDisplayTest();
         if (game_source_.get() && !game_source_->compatibility_mode()) {
           NotifyPossibleSwitchableDevices();
         }
@@ -2562,6 +2592,10 @@ void OBS::Shutdown() {
 //------------------------------------------------------------------------------
 void OBS::RemoveGameSource() {
   blog(LOG_INFO, "remove game source");
+  // The continuous display callback reads the game source on the render
+  // thread. Drain it before releasing the source or reusing this tester.
+  if (game_source_ && game_source_->verify_picture())
+    StopDisplayTest();
   std::unique_lock<std::mutex> lock(access_mutex_);
   try {
     if (game_source_.get()) {

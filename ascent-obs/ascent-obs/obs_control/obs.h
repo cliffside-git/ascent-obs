@@ -206,6 +206,7 @@ private:
 
   // OBSDisplayTester::Delegate,
   virtual void OnBlackTextureDetected(OBSDisplayTester::TestSouceType type);
+  void OnGamePictureLost(uint64_t black_ms, bool warn_only) override;
   virtual void OnColoredTextedDetected(OBSDisplayTester::TestSouceType type);
   virtual Source* GetSource(OBSDisplayTester::TestSouceType source_type);
   virtual bool IsMonitorTestable();

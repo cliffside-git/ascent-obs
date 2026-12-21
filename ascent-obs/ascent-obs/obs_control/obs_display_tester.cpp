@@ -128,6 +128,7 @@ void OBSDisplayTester::ResetTest(TestSouceType test_type) {
 void OBSDisplayTester::Reset() {
 
   // reset
+  picture_ = GamePictureWatch{};
   test_black_texture_ = false;
   black_texture_detection_counter = 0;
   next_black_test_time_stamp = 0;
@@ -173,25 +174,51 @@ void OBSDisplayTester::OnRender(uint32_t cx, uint32_t cy) {
   auto game_source = static_cast<GameCaptureSource*>
     (delegate_->GetSource(OBSDisplayTester::TestSouceTypeGame));
 
+  const bool verify = game_source && game_source->verify_picture();
   bool has_game_source = game_source != nullptr &&
-      !game_source->compatibility_mode() &&
+      (verify || !game_source->compatibility_mode()) &&
        game_source->IsVisible();
 
   if (has_game_source && 
      (!game_source->did_start_capture() ||
      !game_source->foreground())) {
+    picture_.Interrupt();
     return;
   }
 
   bool has_monitor = delegate_->IsMonitorTestable();
 
-  if (!has_game_source && !has_monitor) {
-    return;
+  // Never interpret the privacy card, a minimized game or another
+  // foreground process as a black recording. The game source may remain
+  // visible while tabbed out (keep_game_recording).
+  const bool probe_game = verify && has_game_source && !has_monitor;
+  const auto target = target_window_.load();
+  const bool probe_window = target && !game_source && !has_monitor;
+  const auto now = GetTickCount64();
+  if (probe_game || probe_window) {
+    if (!picture_.Due(now))
+      return;
+    DWORD foreground_pid = 0;
+    const auto window = GetForegroundWindow();
+    if (window)
+      GetWindowThreadProcessId(window, &foreground_pid);
+    if (!window || !IsWindowVisible(window) || IsIconic(window) ||
+        (probe_window && target != window) ||
+        (probe_game && foreground_pid != static_cast<DWORD>(game_source->game_process_id()))) {
+      picture_.Interrupt();
+      return;
+    }
+  } else {
+    picture_.Interrupt();
+    if (!has_game_source && !has_monitor)
+      return;
   }
 
   auto texture = obs_render_main_texture();
-  if (texture == NULL)
+  if (texture == NULL) {
+    picture_.Interrupt();
     return;
+  }
 
   uint32_t pitch;
   uint8_t *texture_data;
@@ -206,6 +233,36 @@ void OBSDisplayTester::OnRender(uint32_t cx, uint32_t cy) {
 
   auto tx_width = gs_texture_get_width(texture);
   auto tx_height = gs_texture_get_height(texture);
+
+  if (probe_game || probe_window) {
+    // One readback per probe. Allocate for the current dimensions so a
+    // resize or a new graphics format cannot leave us reading stale data.
+    auto surface = gs_stagesurface_create(tx_width, tx_height, format);
+    if (!surface) {
+      picture_.Interrupt();
+      return;
+    }
+    gs_stage_texture(surface, texture);
+    if (!gs_stagesurface_map(surface, &texture_data, &pitch)) {
+      gs_stagesurface_destroy(surface);
+      picture_.Interrupt();
+      return;
+    }
+    const bool black = ColoredPixels(texture_data, tx_width, tx_height, pitch, 1) == 0;
+    gs_stagesurface_unmap(surface);
+    gs_stagesurface_destroy(surface);
+    const bool shared_memory = probe_game &&
+        (game_source->shared_memory() || game_source->compatibility_mode());
+    const auto action = picture_.Observe(now, black, shared_memory, probe_window);
+    if (action == GamePictureWatch::Action::TryCompatibility) {
+      blog(LOG_WARNING, "Game picture black, trying compatibility capture once");
+      delegate_->OnBlackTextureDetected(TestSouceTypeGame);
+    } else if (action == GamePictureWatch::Action::Lost ||
+               action == GamePictureWatch::Action::Warn) {
+      delegate_->OnGamePictureLost(picture_.black_ms(), action == GamePictureWatch::Action::Warn);
+    }
+    return;
+  }
 
   if (next_black_test_time_stamp == 0) {
     next_black_test_time_stamp = GetTickCount64() +
@@ -249,20 +306,9 @@ void OBSDisplayTester::OnRender(uint32_t cx, uint32_t cy) {
   }
 
   const int kMinColoredPixelCount = 500;
-  uint32_t black_pixel = 0;
-  uint32_t colored_pixel = 0;
-
-  for (uint32_t y = 0; y < tx_height && colored_pixel < kMinColoredPixelCount; y++) {
-    uint8_t *line_in = texture_data + pitch * y;
-    for (uint32_t x1 = 0; x1 < tx_width && colored_pixel < kMinColoredPixelCount;) {
-      if (line_in[x1] == 0 && line_in[x1 + 1] == 0 && line_in[x1 + 2] == 0) {
-        black_pixel++;
-      } else {
-        colored_pixel++;
-      }
-      x1 = x1 + 4;
-    }
-  }
+  const auto colored_pixel =
+      ColoredPixels(texture_data, tx_width, tx_height, pitch, kMinColoredPixelCount);
+  const auto black_pixel = tx_width * tx_height - colored_pixel;
 
   gs_stagesurface_unmap(copy_texture);
 

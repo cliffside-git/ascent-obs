@@ -151,8 +151,12 @@ enum Events {
   // {"ok": bool, "reason": string}: the answer to SWAP_TO_FOLLOW_WINDOW, with
   // its identifier. ok: the follow-window source shows the game and the window
   // source is gone. Not ok: nothing changed, window capture records on
-  SOURCE_SWAPPED
+  SOURCE_SWAPPED,
+  // {"black_ms": int}: sustained black in a foreground game, opt-in.
+  GAME_PICTURE_LOST,
+  GAME_PICTURE_WARNING
 };
+static_assert(GAME_PICTURE_LOST == 24 && GAME_PICTURE_WARNING == 25, "mirrored in ascent-obs-comm codes.rs");
 static_assert(WGC_BORDERLESS_ACCESS == 22,
               "mirrored in ascent-obs-comm codes.rs");
 

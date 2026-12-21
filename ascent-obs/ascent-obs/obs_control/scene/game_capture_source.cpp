@@ -96,6 +96,7 @@ bool GameCaptureSource::Create(OBSData& data,
 
   flip_type_ = (obs_flip_type)obs_data_get_int(data, kSettingFlipType);
 
+  verify_picture_ = obs_data_get_bool(data, "verify_game_picture");
   const char* hook_flavor = obs_data_get_string(data, kSettingHookFlavor);
   hook_flavor_ = hook_flavor ? hook_flavor : "";
   hook_load_timeout_ms_ = obs_data_get_int(data, kSettingHookLoadTimeoutMs);
@@ -273,6 +274,9 @@ void GameCaptureSource::CaptureStateChanged(obs_source_t* source,
                                             bool compatibility_mode,
                                             const char* error) {
   bool game_process_quit = !capture && !IsProcessAlive();
+
+  if (capture)
+    shared_memory_ = compatibility_mode;
 
   if (!did_start_capture_ && capture) {
     did_start_capture_ = true;
