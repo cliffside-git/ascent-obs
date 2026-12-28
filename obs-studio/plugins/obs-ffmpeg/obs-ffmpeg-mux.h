@@ -1,6 +1,7 @@
 #pragma once
 
 #include <obs-module.h>
+#include "replay-tail.h"
 #include <obs-hotkey.h>
 #include <util/deque.h>
 #include <util/darray.h>
@@ -36,6 +37,8 @@ struct ffmpeg_muxer {
 
 	/* replay buffer */
 	int64_t save_ts;
+	bool desktop_h264;
+	struct replay_tail tail;
 	int64_t save_start_pts_usec;
 	struct dstr replay_path;
 	bool replay_stopping;

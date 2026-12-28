@@ -1539,6 +1539,14 @@ static bool replay_buffer_start(void *data)
 		return false;
 
 	obs_data_t *s = obs_output_get_settings(stream->output);
+	obs_encoder_t *video = obs_output_get_video_encoder(stream->output);
+	obs_data_t *settings = video ? obs_encoder_get_settings(video) : NULL;
+	stream->desktop_h264 = settings &&
+		obs_data_get_bool(settings, "desktop_replay") &&
+		!strcmp(obs_encoder_get_id(video), "h264_texture_amf");
+	obs_data_release(settings);
+	memset(&stream->tail, 0, sizeof(stream->tail));
+
 	stream->max_time = obs_data_get_int(s, "max_time_sec") * 1000000LL;
 	stream->max_size = obs_data_get_int(s, "max_size_mb") * (1024 * 1024);
 	obs_data_release(s);
@@ -2093,9 +2101,12 @@ static void replay_buffer_data(void *data, struct encoder_packet *packet)
 
 	deque_push_back(&stream->packets, packet, sizeof(*packet));
 
-	if (packet->type == OBS_ENCODER_VIDEO && packet->keyframe) {
-		int64_t sys_pts_usec = packet_pts_usec(packet);
-		stream->keyframes++;
+	if (packet->type == OBS_ENCODER_VIDEO) {
+		if (packet->keyframe)
+			stream->keyframes++;
+		if (stream->desktop_h264)
+			replay_tail_video(&stream->tail, packet->pts,
+					  packet->timebase_num, packet->keyframe);
 	}
 
 	if (stream->save_start_pts_usec != 0) {
@@ -2126,12 +2137,12 @@ static void replay_buffer_data(void *data, struct encoder_packet *packet)
 			pthread_mutex_unlock(&stream->replay_packets_mutex);
 		}
 	}
-	//int64_t sys_pts_usec = packet_pts_usec(packet);
- 
-	if (force_stop_capture_replay(stream, packet) ||
-	    stream->save_ts != 0 &&
-		    /*packet->sys_dts_usec*/ packet->sys_pts_usec >=
-			    stream->save_ts) {
+
+	bool ready = stream->save_ts && packet->sys_pts_usec >= stream->save_ts;
+	if (stream->desktop_h264 && stream->save_ts)
+		ready = replay_tail_ready(&stream->tail, stream->save_ts,
+					  packet->sys_pts_usec, os_gettime_ns());
+	if (force_stop_capture_replay(stream, packet) || ready) {
 		if (stream->capturing_replay) {
 			info("Finising replay buffer(save_start_ts: %" PRIu64
 			     " - sys_pts_usec:%" PRIu64 " - save_ts: %" PRIu64

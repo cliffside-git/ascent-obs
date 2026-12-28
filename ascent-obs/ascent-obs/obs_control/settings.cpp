@@ -112,17 +112,12 @@ void settings::SetDefaultVideo(OBSData& video_settings) {
 // Leave games (including monitor fallbacks) and explicit presets alone.
 void settings::ApplyDesktopReplayPreset(obs_data_t* start, obs_data_t* encoder) {
   using namespace libascentobs;
-  if (!encoder || obs_data_get_int(start, protocol::kTypeField) !=
-                      protocol::commands::recorderType::REPLAY ||
-      obs_data_has_user_value(encoder, "preset")) {
+  if (!encoder) return;
+  obs_data_unset_user_value(encoder, "desktop_replay");
+  if (obs_data_get_int(start, protocol::kTypeField) !=
+      protocol::commands::recorderType::REPLAY) {
     return;
   }
-
-  const char* id = obs_data_get_string(encoder, "id");
-  if (strcmp(id, "av1_texture_amf") && strcmp(id, "h264_texture_amf")) {
-    return;
-  }
-
   OBSDataAutoRelease scene = obs_data_get_obj(start, kSettingsScene);
   OBSDataAutoRelease monitor = obs_data_get_obj(scene, kSettingsSourceMonitor);
   if (!obs_data_get_bool(monitor, "enable") ||
@@ -131,10 +126,18 @@ void settings::ApplyDesktopReplayPreset(obs_data_t* start, obs_data_t* encoder) 
       obs_data_has_user_value(monitor, kSettingsMonitorFollowWindow) ||
       obs_data_has_user_value(scene, kSettingsSourceGame) ||
       obs_data_has_user_value(scene, kSettingsSourceWindowCapture) ||
+      obs_data_has_user_value(scene, kSettingsSourceBRB) ||
+      obs_data_has_user_value(scene, kSettingsSourceTobii) ||
       obs_data_has_user_value(scene, kSettingsSourceAux)) {
     return;
   }
 
+  obs_data_set_bool(encoder, "desktop_replay", true);
+  const char* id = obs_data_get_string(encoder, "id");
+  if (obs_data_has_user_value(encoder, "preset") ||
+      (strcmp(id, "av1_texture_amf") && strcmp(id, "h264_texture_amf"))) {
+    return;
+  }
   // Custom encoder parameters are applied afterwards and still win.
   obs_data_set_string(encoder, "preset", "balanced");
 }

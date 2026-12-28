@@ -4,8 +4,11 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 #include "obs_control/settings.h"
+#include "cursor-capture.h"
+#include "../../obs-studio/plugins/obs-ffmpeg/replay-tail.h"
 
 namespace {
 int failures = 0;
@@ -18,11 +21,14 @@ void TestPreset() {
       R"({"recorder_type":2,"sources":{"monitor":{"enable":true,"force":true,"cursor":true}}})");
   OBSDataAutoRelease scene = obs_data_get_obj(start, "sources");
   OBSDataAutoRelease monitor = obs_data_get_obj(scene, "monitor");
+  bool desktop = true;
   const auto check = [&](const char* id, const char* expected, const char* preset = nullptr) {
     OBSDataAutoRelease encoder = obs_data_create();
     obs_data_set_string(encoder, "id", id);
     if (preset) obs_data_set_string(encoder, "preset", preset);
+    if (!desktop) obs_data_set_bool(encoder, "desktop_replay", true);
     settings::ApplyDesktopReplayPreset(start, encoder);
+    CHECK(obs_data_get_bool(encoder, "desktop_replay") == desktop);
     CHECK(strcmp(obs_data_get_string(encoder, "preset"), expected) == 0);
   };
   check("av1_texture_amf", "balanced");
@@ -32,6 +38,7 @@ void TestPreset() {
   check("jim_av1_nvenc", "");
   check("obs_qsv11_av1", "");
   check("obs_x264", "");
+  desktop = false;
   obs_data_set_int(start, "recorder_type", 1);
   check("av1_texture_amf", "");
   obs_data_set_int(start, "recorder_type", 2);
@@ -47,8 +54,57 @@ void TestPreset() {
   obs_data_set_obj(scene, "window_capture", monitor);
   check("av1_texture_amf", "");
   obs_data_unset_user_value(scene, "window_capture");
+  for (auto key : {"auxSources", "tobii", "brb"}) {
+    obs_data_set_obj(scene, key, monitor);
+    check("av1_texture_amf", "");
+    obs_data_unset_user_value(scene, key);
+  }
+  obs_data_set_bool(monitor, "force", false);
+  check("av1_texture_amf", "");
   obs_data_unset_user_value(scene, "monitor");
   check("av1_texture_amf", "");
+}
+
+void TestReplayTail() {
+  replay_tail tail = {};
+  replay_tail_video(&tail, 0, 1, true);
+  CHECK(!replay_tail_ready(&tail, 100, 99, 1));
+  CHECK(replay_tail_ready(&tail, 100, 100, 2));
+  replay_tail_video(&tail, 4, 1, false);
+  CHECK(!replay_tail_ready(&tail, 104, 104, 3));
+  for (int i = 1; i <= 3; ++i) {
+    replay_tail_video(&tail, i, 1, false);
+    CHECK(replay_tail_ready(&tail, 104, 100 + i, 4 + i) == (i == 3));
+  }
+  replay_tail_video(&tail, 8, 1, false);
+  CHECK(!replay_tail_ready(&tail, 108, 108, 8));
+  CHECK(replay_tail_ready(&tail, 1, 108, 9));
+  CHECK(!replay_tail_ready(&tail, 108, 108, 10));
+  CHECK(replay_tail_ready(&tail, 108, 109, 200000010));
+  replay_tail_video(&tail, 1001, 1001, true);
+  CHECK(replay_tail_ready(&tail, 111, 111, 200000011));
+}
+
+void TestCursor() {
+  cursor_data data = {};
+  CURSORINFO info = {};
+  info.flags = CURSOR_SHOWING;
+  info.hCursor = reinterpret_cast<HCURSOR>(1);
+  CHECK(cursor_needs_icon(&data, &info));
+  data.current_cursor = info.hCursor;
+  CHECK(cursor_needs_icon(&data, &info));  // no texture yet
+  data.texture = reinterpret_cast<gs_texture_t*>(&data);
+  CHECK(!cursor_needs_icon(&data, &info) && data.visible);
+  info.flags = 0;
+  CHECK(!cursor_needs_icon(&data, &info) && !data.visible);
+  info.flags = CURSOR_SHOWING;
+  CHECK(!cursor_needs_icon(&data, &info) && data.visible);
+  CHECK(!cursor_needs_icon(&data, nullptr) && !data.visible);
+  info.ptScreenPos = {-50, 81};
+  CHECK(!cursor_needs_icon(&data, &info) && data.visible);
+  CHECK(data.cursor_pos.x == -50 && data.cursor_pos.y == 81);
+  info.hCursor = reinterpret_cast<HCURSOR>(2);
+  CHECK(cursor_needs_icon(&data, &info));
 }
 
 struct Frames {
@@ -110,6 +166,8 @@ void TestRaw(uint32_t size) {
 int main() {
   if (!obs_startup("en-US", nullptr, nullptr)) return 1;
   TestPreset();
+  TestCursor();
+  TestReplayTail();
   TestRaw(256);
   TestRaw(128);
   obs_shutdown();

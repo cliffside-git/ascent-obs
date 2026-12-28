@@ -269,6 +269,8 @@ struct obs_tex_frame {
 	uint64_t lock_key;
 	int count;
 	bool released;
+	bool repeated_desktop;
+	uint64_t desktop_stamp;
 };
 
 struct obs_task_info {
@@ -307,6 +309,11 @@ struct obs_core_video_mix {
 	pthread_mutex_t gpu_encoder_mutex;
 	struct deque gpu_encoder_queue;
 	struct deque gpu_encoder_avail_queue;
+	volatile bool desktop_replay;
+	size_t encode_textures;
+	bool grow_encode_textures;
+	struct matrix4 desktop_transform;
+	uint64_t desktop_repeats;
 	DARRAY(obs_encoder_t *) gpu_encoders;
 	os_sem_t *gpu_encode_semaphore;
 	os_event_t *gpu_encode_inactive;
@@ -331,6 +338,8 @@ struct obs_core_video_mix {
 
 extern struct obs_core_video_mix *
 obs_create_video_mix(struct obs_video_info *ovi);
+extern bool obs_add_encode_texture(struct obs_core_video_mix *video);
+extern uint64_t obs_desktop_stamp(struct obs_core_video_mix *video);
 extern bool obs_ensure_copy_surfaces(struct obs_core_video_mix *video);
 extern void obs_free_video_mix(struct obs_core_video_mix *video);
 

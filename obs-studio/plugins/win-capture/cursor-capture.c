@@ -158,6 +158,8 @@ static gs_texture_t *get_cached_texture(struct cursor_data *data, uint32_t cx,
 	}
 
 	cc.texture = gs_texture_create(cx, cy, GS_BGRA, 1, NULL, GS_DYNAMIC);
+	if (!cc.texture)
+		return NULL;
 	cc.cx = cx;
 	cc.cy = cy;
 	da_push_back(data->cached_textures, &cc);
@@ -180,13 +182,16 @@ static inline bool cursor_capture_icon(struct cursor_data *data, HICON icon)
 
 	bitmap = cursor_capture_icon_bitmap(&ii, &width, &height,
 					    &data->monochrome);
+	const bool have_bitmap = bitmap != NULL;
 	if (bitmap) {
-		if (data->last_cx != width || data->last_cy != height) {
+		if (!data->texture || data->last_cx != width ||
+		    data->last_cy != height) {
 			data->texture = get_cached_texture(data, width, height);
 			data->last_cx = width;
 			data->last_cy = height;
 		}
-		gs_texture_set_image(data->texture, bitmap, width * 4, false);
+		if (data->texture)
+			gs_texture_set_image(data->texture, bitmap, width * 4, false);
 		bfree(bitmap);
 
 		data->x_hotspot = ii.xHotspot;
@@ -195,7 +200,7 @@ static inline bool cursor_capture_icon(struct cursor_data *data, HICON icon)
 
 	DeleteObject(ii.hbmColor);
 	DeleteObject(ii.hbmMask);
-	return !!data->texture;
+	return have_bitmap && data->texture;
 }
 
 void cursor_capture(struct cursor_data *data)
@@ -205,23 +210,14 @@ void cursor_capture(struct cursor_data *data)
 
 	ci.cbSize = sizeof(ci);
 
-	if (!GetCursorInfo(&ci)) {
-		data->visible = false;
+	if (!cursor_needs_icon(data, GetCursorInfo(&ci) ? &ci : NULL))
 		return;
-	}
-
-	memcpy(&data->cursor_pos, &ci.ptScreenPos, sizeof(data->cursor_pos));
-
-	if (data->current_cursor == ci.hCursor) {
-		return;
-	}
 
 	icon = CopyIcon(ci.hCursor);
 	data->visible = cursor_capture_icon(data, icon);
-	data->current_cursor = ci.hCursor;
-	if ((ci.flags & CURSOR_SHOWING) == 0)
-		data->visible = false;
-	DestroyIcon(icon);
+	data->current_cursor = data->visible ? ci.hCursor : NULL;
+	if (icon)
+		DestroyIcon(icon);
 }
 
 void cursor_draw(struct cursor_data *data, long x_offset, long y_offset,

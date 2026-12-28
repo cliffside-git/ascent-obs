@@ -23,6 +23,23 @@ struct cursor_data {
 	DARRAY(struct cached_cursor) cached_textures;
 };
 
+/* A hidden cursor or a failed read can be followed by the exact same
+ * handle. Always refresh visibility and position, even on cache hits. */
+static inline bool cursor_needs_icon(struct cursor_data *data,
+				     const CURSORINFO *ci)
+{
+	data->visible = false;
+	if (!ci || !(ci->flags & CURSOR_SHOWING) || !ci->hCursor)
+		return false;
+
+	data->cursor_pos = ci->ptScreenPos;
+	if (ci->hCursor != data->current_cursor || !data->texture)
+		return true;
+
+	data->visible = true;
+	return false;
+}
+
 extern void cursor_capture(struct cursor_data *data);
 extern void cursor_draw(struct cursor_data *data, long x_offset, long y_offset,
 			long width, long height);

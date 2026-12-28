@@ -478,8 +478,18 @@ stage_output_texture(struct obs_core_video_mix *video, int cur_texture,
 
 static inline bool queue_frame(struct obs_core_video_mix *video,
 			       bool raw_active,
-			       struct obs_vframe_info *vframe_info)
+			       struct obs_vframe_info *vframe_info, uint64_t stamp)
 {
+	/* Keep the original ten-frame headroom for bursts without reserving
+	 * all of it on a lightly loaded desktop. Both locks are held here. */
+	if (video->grow_encode_textures &&
+	    video->gpu_encoder_avail_queue.size <= sizeof(struct obs_tex_frame) &&
+	    video->encode_textures < NUM_ENCODE_TEXTURES &&
+	    !obs_add_encode_texture(video)) {
+		video->grow_encode_textures = false;
+		blog(LOG_WARNING, "Could not grow the encoder texture pool");
+	}
+
 	bool duplicate =
 		!video->gpu_encoder_avail_queue.size ||
 		(video->gpu_encoder_queue.size && vframe_info->count > 1);
@@ -533,6 +543,8 @@ static inline bool queue_frame(struct obs_core_video_mix *video,
 		tf.tex_uv = tex_uv;
 	}
 
+	tf.desktop_stamp = stamp;
+	tf.repeated_desktop = false;
 	tf.count = 1;
 	tf.timestamp = vframe_info->timestamp;
 	tf.released = true;
@@ -551,15 +563,15 @@ finish:
 extern void full_stop(struct obs_encoder *encoder);
 
 static inline void encode_gpu(struct obs_core_video_mix *video, bool raw_active,
-			      struct obs_vframe_info *vframe_info)
+			      struct obs_vframe_info *vframe_info, uint64_t stamp)
 {
-	while (queue_frame(video, raw_active, vframe_info))
+	while (queue_frame(video, raw_active, vframe_info, stamp))
 		;
 }
 
 static const char *output_gpu_encoders_name = "output_gpu_encoders";
 static void output_gpu_encoders(struct obs_core_video_mix *video,
-				bool raw_active)
+				bool raw_active, uint64_t stamp)
 {
 	profile_start(output_gpu_encoders_name);
 
@@ -573,17 +585,67 @@ static void output_gpu_encoders(struct obs_core_video_mix *video,
 			sizeof(vframe_info));
 
 	pthread_mutex_lock(&video->gpu_encoder_mutex);
-	encode_gpu(video, raw_active, &vframe_info);
+	encode_gpu(video, raw_active, &vframe_info, stamp);
 	pthread_mutex_unlock(&video->gpu_encoder_mutex);
 
 end:
 	profile_end(output_gpu_encoders_name);
 }
 
+/* The encoder keeps one frame queued. When that exact picture is still
+ * current, give it one more presentation using the existing repeat path.
+ * Never replay a frame in flight or skip an input tick or encoded packet. */
+static bool repeat_desktop(struct obs_core_video_mix *video, uint64_t stamp)
+{
+	struct obs_vframe_info info;
+	if (!stamp || !video->vframe_info_buffer_gpu.size)
+		return false;
+	deque_peek_front(&video->vframe_info_buffer_gpu, &info, sizeof(info));
+	if (info.count != 1)
+		return false;
+
+	bool reused = false;
+	pthread_mutex_lock(&video->gpu_encoder_mutex);
+	struct deque *queue = &video->gpu_encoder_queue;
+	if (queue->size == sizeof(struct obs_tex_frame)) {
+		struct obs_tex_frame *tf = deque_data(queue, 0);
+		if (tf->desktop_stamp == stamp && tf->count == 1 &&
+		    tf->timestamp + video_output_get_frame_time(video->video) ==
+			    info.timestamp) {
+			tf->count++;
+			tf->repeated_desktop = true;
+			deque_pop_front(&video->vframe_info_buffer_gpu, NULL, sizeof(info));
+			os_sem_post(video->gpu_encode_semaphore);
+			video->desktop_repeats++;
+			reused = true;
+		}
+	}
+	pthread_mutex_unlock(&video->gpu_encoder_mutex);
+	return reused;
+}
+
 static inline void render_video(struct obs_core_video_mix *video,
 				bool raw_active, const bool gpu_active,
 				int cur_texture)
 {
+	uint64_t stamp = 0;
+	if (gpu_active && !raw_active && video->gpu_conversion &&
+	    os_atomic_load_bool(&video->desktop_replay) &&
+	    obs->video.mixes.num == 1) {
+		pthread_mutex_lock(&obs->data.draw_callbacks_mutex);
+		bool callbacks = obs->data.draw_callbacks.num ||
+				 obs->data.rendered_callbacks.num;
+		pthread_mutex_unlock(&obs->data.draw_callbacks_mutex);
+		if (!callbacks)
+			stamp = obs_desktop_stamp(video);
+		if (repeat_desktop(video, stamp)) {
+			/* The main texture is still current for previews and
+			 * the recorder's black-frame watchdog. */
+			video->texture_rendered = true;
+			return;
+		}
+	}
+
 	gs_begin_scene();
 
 	gs_enable_depth_test(false);
@@ -604,7 +666,11 @@ static inline void render_video(struct obs_core_video_mix *video,
 			copy_surfaces = &video->copy_surfaces_encode[cur_texture];
 			channel_count = 1;
 #endif
-			gs_flush();
+			/* The single DXGI desktop and its color conversion use
+			 * the same immediate context. Submit them together at
+			 * the flush just before sharing with the encoder. */
+			if (!stamp)
+				gs_flush();
 		}
 
 		if (video->gpu_conversion) {
@@ -614,7 +680,7 @@ static inline void render_video(struct obs_core_video_mix *video,
 
 		if (gpu_active) {
 			gs_flush();
-			output_gpu_encoders(video, raw_active);
+			output_gpu_encoders(video, raw_active, stamp);
 		}
 
 		if (raw_active) {

@@ -201,6 +201,14 @@ static bool obs_init_gpu_conversion(struct obs_core_video_mix *video)
 		}
 	}
 
+	return true;
+}
+
+/* Separate conversion planes are only read by raw-video consumers.
+ * Texture encoders use convert_textures_encode for both planes. */
+static bool init_raw_conversion(struct obs_core_video_mix *video)
+{
+	const struct video_output_info *info = video_output_get_info(video->video);
 	bool success = true;
 
 	switch (info->format) {
@@ -295,11 +303,6 @@ static bool obs_init_gpu_conversion(struct obs_core_video_mix *video)
 			if (video->convert_textures[c]) {
 				gs_texture_destroy(video->convert_textures[c]);
 				video->convert_textures[c] = NULL;
-			}
-			if (video->convert_textures_encode[c]) {
-				gs_texture_destroy(
-					video->convert_textures_encode[c]);
-				video->convert_textures_encode[c] = NULL;
 			}
 		}
 	}
@@ -477,8 +480,11 @@ bool obs_ensure_copy_surfaces(struct obs_core_video_mix *video)
 		return true;
 
 	gs_enter_context(obs->video.graphics);
-	bool success = init_copy_surfaces(
-		video, gs_texture_get_color_format(video->render_texture));
+	bool success = !video->gpu_conversion || video->convert_textures[0] ||
+		       init_raw_conversion(video);
+	if (success)
+		success = init_copy_surfaces(video, gs_texture_get_color_format(
+							    video->render_texture));
 	gs_leave_context();
 	return success;
 }
@@ -3277,8 +3283,14 @@ bool start_gpu_encode(obs_encoder_t *encoder)
 	obs_enter_graphics();
 	pthread_mutex_lock(&video->gpu_encoder_mutex);
 
-	if (!video->gpu_encoders.num)
+	if (!video->gpu_encoders.num) {
+		os_atomic_set_bool(&video->desktop_replay,
+				   obs_data_get_bool(encoder->context.settings,
+						     "desktop_replay"));
 		success = init_gpu_encoding(video);
+	} else {
+		os_atomic_set_bool(&video->desktop_replay, false);
+	}
 	if (success)
 		da_push_back(video->gpu_encoders, &encoder);
 	else

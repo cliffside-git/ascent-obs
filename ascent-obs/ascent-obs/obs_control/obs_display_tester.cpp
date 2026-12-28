@@ -269,6 +269,10 @@ void OBSDisplayTester::OnRender(uint32_t cx, uint32_t cy) {
       (has_game_source ? 2000 : 1000);
   }
 
+  // Never transfer full frames to the CPU during the startup grace period.
+  if (GetTickCount64() < next_black_test_time_stamp)
+    return;
+
   if (!black_texture_tester_) {
     black_texture_tester_ = gs_stagesurface_create(
       tx_width, tx_height, GS_BGRA);
@@ -295,10 +299,6 @@ void OBSDisplayTester::OnRender(uint32_t cx, uint32_t cy) {
     return;
 
   gs_stage_texture(copy_texture, texture);
-
-    // we start to test for black texture in delay
-  if (GetTickCount64() < next_black_test_time_stamp)
-    return;
 
   if (!gs_stagesurface_map(copy_texture, &texture_data, &pitch)) {
     texture_map_failers++; // TODO: log
