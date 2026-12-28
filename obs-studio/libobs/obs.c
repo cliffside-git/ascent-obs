@@ -402,28 +402,32 @@ static bool obs_init_gpu_copy_surfaces(struct obs_core_video_mix *video,
 	return true;
 }
 
-static bool obs_init_textures(struct obs_core_video_mix *video)
+static void free_copy_surfaces(struct obs_core_video_mix *video)
+{
+	for (size_t i = 0; i < NUM_TEXTURES; i++) {
+		for (size_t c = 0; c < NUM_CHANNELS; c++) {
+			if (video->copy_surfaces[i][c]) {
+				gs_stagesurface_destroy(
+					video->copy_surfaces[i][c]);
+				video->copy_surfaces[i][c] = NULL;
+			}
+		}
+#ifdef _WIN32
+		if (video->copy_surfaces_encode[i]) {
+			gs_stagesurface_destroy(
+				video->copy_surfaces_encode[i]);
+			video->copy_surfaces_encode[i] = NULL;
+		}
+#endif
+	}
+}
+
+static bool init_copy_surfaces(struct obs_core_video_mix *video,
+			       enum gs_color_format format)
 {
 	const struct video_output_info *info =
 		video_output_get_info(video->video);
-
 	bool success = true;
-
-	enum gs_color_format format = GS_BGRA;
-	switch (info->format) {
-	case VIDEO_FORMAT_I010:
-	case VIDEO_FORMAT_P010:
-	case VIDEO_FORMAT_I210:
-	case VIDEO_FORMAT_I412:
-	case VIDEO_FORMAT_YA2L:
-	case VIDEO_FORMAT_P216:
-	case VIDEO_FORMAT_P416:
-		format = GS_RGBA16F;
-		break;
-	default:
-		break;
-	}
-
 	for (size_t i = 0; i < NUM_TEXTURES; i++) {
 #ifdef _WIN32
 		if (video->using_nv12_tex) {
@@ -460,6 +464,51 @@ static bool obs_init_textures(struct obs_core_video_mix *video)
 		}
 	}
 
+	if (!success)
+		free_copy_surfaces(video);
+	return success;
+}
+
+/* Called on the graphics thread before accepting the first raw frame.
+ * Hardware-only recording never reads the converted pixels back. */
+bool obs_ensure_copy_surfaces(struct obs_core_video_mix *video)
+{
+	if (video->copy_surfaces[0][0])
+		return true;
+
+	gs_enter_context(obs->video.graphics);
+	bool success = init_copy_surfaces(
+		video, gs_texture_get_color_format(video->render_texture));
+	gs_leave_context();
+	return success;
+}
+
+static bool obs_init_textures(struct obs_core_video_mix *video)
+{
+	const struct video_output_info *info =
+		video_output_get_info(video->video);
+
+	bool success = true;
+
+	enum gs_color_format format = GS_BGRA;
+	switch (info->format) {
+	case VIDEO_FORMAT_I010:
+	case VIDEO_FORMAT_P010:
+	case VIDEO_FORMAT_I210:
+	case VIDEO_FORMAT_I412:
+	case VIDEO_FORMAT_YA2L:
+	case VIDEO_FORMAT_P216:
+	case VIDEO_FORMAT_P416:
+		format = GS_RGBA16F;
+		break;
+	default:
+		break;
+	}
+
+	if (!video->using_nv12_tex && !video->using_p010_tex &&
+	    !init_copy_surfaces(video, format))
+		return false;
+
 	enum gs_color_space space = GS_CS_SRGB;
 	switch (info->colorspace) {
 	case VIDEO_CS_2100_PQ:
@@ -487,30 +536,20 @@ static bool obs_init_textures(struct obs_core_video_mix *video)
 	if (!video->render_texture)
 		success = false;
 
-	video->output_texture = gs_texture_create(
-		info->width, info->height, format, 1, NULL, GS_RENDER_TARGET);
-	if (!video->output_texture)
-		success = false;
+	/* Only the scaling pass needs a second render target. */
+	if (info->width != video->ovi.base_width ||
+	    info->height != video->ovi.base_height) {
+		video->output_texture = gs_texture_create(
+			info->width, info->height, format, 1, NULL,
+			GS_RENDER_TARGET);
+		if (!video->output_texture)
+			success = false;
+	}
 
 	if (success) {
 		video->render_space = space;
 	} else {
-		for (size_t i = 0; i < NUM_TEXTURES; i++) {
-			for (size_t c = 0; c < NUM_CHANNELS; c++) {
-				if (video->copy_surfaces[i][c]) {
-					gs_stagesurface_destroy(
-						video->copy_surfaces[i][c]);
-					video->copy_surfaces[i][c] = NULL;
-				}
-			}
-#ifdef _WIN32
-			if (video->copy_surfaces_encode[i]) {
-				gs_stagesurface_destroy(
-					video->copy_surfaces_encode[i]);
-				video->copy_surfaces_encode[i] = NULL;
-			}
-#endif
-		}
+		free_copy_surfaces(video);
 
 		if (video->render_texture) {
 			gs_texture_destroy(video->render_texture);
@@ -802,23 +841,9 @@ static void obs_free_render_textures(struct obs_core_video_mix *video)
 		}
 	}
 
-	for (size_t i = 0; i < NUM_TEXTURES; i++) {
-		for (size_t c = 0; c < NUM_CHANNELS; c++) {
-			if (video->copy_surfaces[i][c]) {
-				gs_stagesurface_destroy(
-					video->copy_surfaces[i][c]);
-				video->copy_surfaces[i][c] = NULL;
-			}
-
-			video->active_copy_surfaces[i][c] = NULL;
-		}
-#ifdef _WIN32
-		if (video->copy_surfaces_encode[i]) {
-			gs_stagesurface_destroy(video->copy_surfaces_encode[i]);
-			video->copy_surfaces_encode[i] = NULL;
-		}
-#endif
-	}
+	free_copy_surfaces(video);
+	memset(video->active_copy_surfaces, 0,
+	       sizeof(video->active_copy_surfaces));
 
 	gs_texture_destroy(video->render_texture);
 

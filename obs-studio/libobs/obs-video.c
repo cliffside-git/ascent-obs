@@ -280,14 +280,13 @@ static const char *render_output_texture_name = "render_output_texture";
 static inline gs_texture_t *
 render_output_texture(struct obs_core_video_mix *mix)
 {
-	struct obs_video_info *const ovi = &mix->ovi;
 	gs_texture_t *texture = mix->render_texture;
 	gs_texture_t *target = mix->output_texture;
-	const uint32_t width = gs_texture_get_width(target);
-	const uint32_t height = gs_texture_get_height(target);
-	if ((width == ovi->base_width) && (height == ovi->base_height))
+	if (!target)
 		return texture;
 
+	const uint32_t width = gs_texture_get_width(target);
+	const uint32_t height = gs_texture_get_height(target);
 	profile_start(render_output_texture_name);
 
 	gs_effect_t *effect = get_scale_effect(mix, width, height);
@@ -602,7 +601,7 @@ static inline void render_video(struct obs_core_video_mix *video,
 		if (gpu_active) {
 			convert_textures = video->convert_textures_encode;
 #ifdef _WIN32
-			copy_surfaces = video->copy_surfaces_encode;
+			copy_surfaces = &video->copy_surfaces_encode[cur_texture];
 			channel_count = 1;
 #endif
 			gs_flush();
@@ -1138,6 +1137,18 @@ static inline void update_active_state(struct obs_core_video_mix *video)
 	bool raw_active = os_atomic_load_long(&video->raw_active) > 0;
 	const bool gpu_active =
 		os_atomic_load_long(&video->gpu_encoder_active) > 0;
+	if (raw_active && !raw_was_active) {
+		/* Don't queue raw timestamps until readback is possible.
+		 * Keep GPU encoding alive under memory pressure. */
+		uint64_t now = os_gettime_ns();
+		if (now < video->readback_retry_ns) {
+			raw_active = false;
+		} else if (!obs_ensure_copy_surfaces(video)) {
+			blog(LOG_ERROR, "Failed to allocate video readback surfaces");
+			video->readback_retry_ns = now + 1000000000ULL;
+			raw_active = false;
+		}
+	}
 	const bool active = raw_active || gpu_active;
 
 	if (!was_active && active)

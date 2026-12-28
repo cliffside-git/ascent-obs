@@ -232,14 +232,6 @@ static inline void init_cache(struct video_output *video)
 	if (video->info.cache_size > MAX_CACHE_SIZE)
 		video->info.cache_size = MAX_CACHE_SIZE;
 
-	for (size_t i = 0; i < video->info.cache_size; i++) {
-		struct video_frame *frame;
-		frame = (struct video_frame *)&video->cache[i];
-
-		video_frame_init(frame, video->info.format, video->info.width,
-				 video->info.height);
-	}
-
 	video->available_frames = video->info.cache_size;
 }
 
@@ -552,6 +544,12 @@ bool video_output_lock_frame(video_t *video, struct video_frame *frame,
 		}
 
 		cfi = &video->cache[video->last_added];
+		/* Texture encoders never lock a CPU frame. Allocate each slot
+		 * on its first write, under the same lock as the ring indices. */
+		if (!cfi->frame.data[0])
+			video_frame_init((struct video_frame *)&cfi->frame,
+					 video->info.format, video->info.width,
+					 video->info.height);
 		cfi->frame.timestamp = timestamp;
 		cfi->count = count;
 		cfi->skipped = 0;

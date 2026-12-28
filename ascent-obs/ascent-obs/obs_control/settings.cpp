@@ -108,6 +108,37 @@ void settings::SetDefaultVideo(OBSData& video_settings) {
 }
 
 //------------------------------------------------------------------------------
+// Continuous desktop replay shares the GPU with whatever the player opens.
+// Leave games (including monitor fallbacks) and explicit presets alone.
+void settings::ApplyDesktopReplayPreset(obs_data_t* start, obs_data_t* encoder) {
+  using namespace libascentobs;
+  if (!encoder || obs_data_get_int(start, protocol::kTypeField) !=
+                      protocol::commands::recorderType::REPLAY ||
+      obs_data_has_user_value(encoder, "preset")) {
+    return;
+  }
+
+  const char* id = obs_data_get_string(encoder, "id");
+  if (strcmp(id, "av1_texture_amf") && strcmp(id, "h264_texture_amf")) {
+    return;
+  }
+
+  OBSDataAutoRelease scene = obs_data_get_obj(start, kSettingsScene);
+  OBSDataAutoRelease monitor = obs_data_get_obj(scene, kSettingsSourceMonitor);
+  if (!obs_data_get_bool(monitor, "enable") ||
+      !obs_data_get_bool(monitor, "force") ||
+      obs_data_get_bool(monitor, kSettingsMonitorBrbWhenUnfocused) ||
+      obs_data_has_user_value(monitor, kSettingsMonitorFollowWindow) ||
+      obs_data_has_user_value(scene, kSettingsSourceGame) ||
+      obs_data_has_user_value(scene, kSettingsSourceWindowCapture) ||
+      obs_data_has_user_value(scene, kSettingsSourceAux)) {
+    return;
+  }
+
+  // Custom encoder parameters are applied afterwards and still win.
+  obs_data_set_string(encoder, "preset", "balanced");
+}
+
 void settings::SetDefaultVideoEncoder(OBSData& video_encoder) {
   UNUSED_PARAMETER(video_encoder);
 }

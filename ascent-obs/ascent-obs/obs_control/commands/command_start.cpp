@@ -95,8 +95,8 @@ bool obs_control::CommandStart::InitializeOBS(OBSData& data, OBSData& error_resu
     return false;
   }
 
-
-  if (!__super::obs_->InitVideoEncoder(video_encoder, 
+  settings::ApplyDesktopReplayPreset(data, video_encoder);
+  if (!__super::obs_->InitVideoEncoder(video_encoder,
                                        video_extra_options,
                                        error_result)) {
     __super::communications_->Send(protocol::events::ERR, error_result);

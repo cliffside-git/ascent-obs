@@ -302,6 +302,7 @@ struct obs_core_video_mix {
 	volatile long gpu_encoder_active;
 	bool gpu_was_active;
 	bool raw_was_active;
+	uint64_t readback_retry_ns;
 	bool was_active;
 	pthread_mutex_t gpu_encoder_mutex;
 	struct deque gpu_encoder_queue;
@@ -330,6 +331,7 @@ struct obs_core_video_mix {
 
 extern struct obs_core_video_mix *
 obs_create_video_mix(struct obs_video_info *ovi);
+extern bool obs_ensure_copy_surfaces(struct obs_core_video_mix *video);
 extern void obs_free_video_mix(struct obs_core_video_mix *video);
 
 struct obs_core_video {

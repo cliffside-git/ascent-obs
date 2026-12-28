@@ -311,6 +311,16 @@ EXPORT bool gs_duplicator_update_frame(gs_duplicator_t *d)
 		return true;
 	}
 
+	/* DXGI reports cursor-only updates separately. The capture source
+	 * draws the cursor, so reuse the desktop after the first real frame
+	 * of this duplication session. Start() clears last_present_qpc. */
+	if (d->texture && d->last_present_qpc && !info.LastPresentTime.QuadPart &&
+	    info.LastMouseUpdateTime.QuadPart && !info.AccumulatedFrames) {
+		d->duplicator->ReleaseFrame();
+		d->updated = true;
+		return true;
+	}
+
 	hr = res->QueryInterface(__uuidof(ID3D11Texture2D),
 				 (void **)tex.Assign());
 	if (FAILED(hr)) {
