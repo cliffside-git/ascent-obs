@@ -265,7 +265,12 @@ struct game_capture {
 	uint64_t last_takeover_ts;
 	/* our own frame interval: the shared hook copies at the faster rate */
 	uint64_t own_frame_interval;
-	bool logged_interval_lowered;
+	// ASCENT_EDIT_START: OBS hook sharing (interval every tick)
+	/* the interval we last wrote into hook_info, and how often another
+	 * app's slower one had to be replaced this capture */
+	uint64_t interval_written;
+	struct hook_share_interval_stats interval_stats;
+	// ASCENT_EDIT_END: OBS hook sharing (interval every tick)
 	// ASCENT_EDIT_END: OBS hook sharing
 
 	union {
@@ -469,6 +474,9 @@ static inline float hook_rate_to_float(enum hook_rate rate)
 	}
 }
 
+// ASCENT_EDIT: OBS hook sharing (interval every tick)
+static void log_interval_corrections(struct game_capture *gc, bool flush);
+
 // ASCENT_EDIT_START: Carried over (empty)
 static void stop_capture_with_error(struct game_capture *gc, const char *error)
 {
@@ -506,6 +514,12 @@ static void stop_capture_with_error(struct game_capture *gc, const char *error)
 		 * again. So we only let go of our keep-alive below: with nobody
 		 * else holding one, the hook stops itself at its next 5 s
 		 * keep-alive check. */
+		// ASCENT_EDIT_START: OBS hook sharing (interval every tick)
+		/* before hook_shared and seen_map_id go: the line names them */
+		log_interval_corrections(gc, true);
+		memset(&gc->interval_stats, 0, sizeof(gc->interval_stats));
+		gc->interval_written = 0;
+		// ASCENT_EDIT_END: OBS hook sharing (interval every tick)
 		gc->hook_shared = false;
 		gc->seen_map_id = 0;
 		gc->capture_map_name[0] = 0;
@@ -1239,26 +1253,98 @@ static inline bool attempt_existing_hook(struct game_capture *gc)
 }
 
 // ASCENT_EDIT_START: OBS hook sharing
+// ASCENT_EDIT: OBS hook sharing (interval every tick: comment, compare-exchange, counts)
 /* One hook serves both apps, and it copies a frame at most once per
- * hook_info->frame_interval, which the last app to set up a capture wrote.
- * Ask only for a shorter interval: the other app then gets its frames more
- * often than it asked, which it can't see, and never fewer. */
+ * hook_info->frame_interval. The last app to write it wins, and upstream OBS
+ * writes its own about every 2 s (slower than ours when it records at a lower
+ * rate or limits its capture rate), so check_shared_capture calls this every
+ * video tick. Ask only for a shorter interval, never a longer one: the hook
+ * then offers the other app new pictures at least as often as it asked, and
+ * its output keeps its own frame rate. It does see a difference: its capture
+ * copies more often than it asked (more GPU copies, a "limit capture
+ * framerate" that has less effect while we both capture), which on a GPU near
+ * its limit could still cost it pictures. */
+static uint64_t swap_frame_interval(volatile uint64_t *slot, uint64_t wanted,
+				    uint64_t expected)
+{
+	return (uint64_t)InterlockedCompareExchange64(
+		(volatile LONG64 *)slot, (LONG64)wanted, (LONG64)expected);
+}
+
+/* hook_info->map_id for the log: none before the first capture opens */
+static const char *map_text(uint32_t map_id, char buf[16])
+{
+	if (!map_id)
+		return "none";
+	snprintf(buf, 16, "%u", map_id);
+	return buf;
+}
+
 static void lower_shared_frame_interval(struct game_capture *gc)
 {
 	if (!gc->global_hook_info)
 		return;
-	uint64_t current = gc->global_hook_info->frame_interval;
-	uint64_t wanted =
-		hook_share_frame_interval(current, gc->own_frame_interval);
-	if (wanted) {
-		gc->global_hook_info->frame_interval = wanted;
-		if (!gc->logged_interval_lowered) {
-			info("hook: frame interval %llu ns -> our %llu ns",
-			     (unsigned long long)current,
-			     (unsigned long long)gc->own_frame_interval);
-			gc->logged_interval_lowered = true;
-		}
+	uint64_t own = gc->own_frame_interval;
+	uint64_t found;
+	bool first;
+	enum hook_share_interval_write write = hook_share_interval_apply(
+		&gc->global_hook_info->frame_interval, own,
+		&gc->interval_written, &gc->interval_stats, GetTickCount64(),
+		swap_frame_interval, &found, &first);
+	char map[16];
+	switch (write) {
+	case HOOK_SHARE_INTERVAL_FIRST:
+		info("hook interval: none set, ours %llu ns",
+		     (unsigned long long)own);
+		break;
+	case HOOK_SHARE_INTERVAL_OWN_CHANGE:
+		info("hook interval: ours %llu ns -> %llu ns",
+		     (unsigned long long)found, (unsigned long long)own);
+		break;
+	case HOOK_SHARE_INTERVAL_CORRECT:
+		if (first)
+			info("hook interval: found %llu ns, put back ours "
+			     "%llu ns (first correction this capture; "
+			     "current_mode=%s current_map=%s)",
+			     (unsigned long long)found,
+			     (unsigned long long)own,
+			     gc->hook_shared ? "shared" : "owned",
+			     map_text(gc->seen_map_id, map));
+		break;
+	default:
+		break;
 	}
+}
+
+/* check_shared_capture's correction, through hook_share_tick */
+static void correct_frame_interval(void *ctx)
+{
+	lower_shared_frame_interval(ctx);
+}
+
+/* How often another app's slower interval was replaced, at most every
+ * HOOK_SHARE_INTERVAL_REPORT_MS while it goes on, and once more when the
+ * capture stops (`flush`). The counts cover the whole capture, across
+ * takeovers and new capture ids: current_mode and current_map are the ones
+ * at the time of the line. The interval found says how often that app asked
+ * the hook to copy, not what it records at. */
+static void log_interval_corrections(struct game_capture *gc, bool flush)
+{
+	uint64_t now = GetTickCount64();
+	struct hook_share_interval_stats *s = &gc->interval_stats;
+	if (!hook_share_interval_report_due(s, now, flush))
+		return;
+	char map[16];
+	info("hook interval corrections: current_mode=%s current_map=%s "
+	     "own_ns=%llu slowest_ns=%llu corrections=%u total=%u "
+	     "window_ms=%llu%s",
+	     gc->hook_shared ? "shared" : "owned",
+	     map_text(gc->seen_map_id, map),
+	     (unsigned long long)gc->own_frame_interval,
+	     (unsigned long long)s->slowest, s->total - s->reported, s->total,
+	     (unsigned long long)(now - s->reported_ts),
+	     flush ? " (capture stopped)" : "");
+	hook_share_interval_reported(s, now);
 }
 // ASCENT_EDIT_END: OBS hook sharing
 
@@ -2733,18 +2819,27 @@ static void take_over_shared_hook(struct game_capture *gc, const char *why)
 	gc->capture_lost_ts = 0;
 }
 
-/* Four times a second while OBS's hook is in use: keep the hook copying at
- * our rate, and notice when the capture we read has stopped. The hook
+// ASCENT_EDIT: OBS hook sharing (interval every tick: the interval moved
+// ahead of the 250 ms gate, and the corrections summary)
+/* Every video tick while OBS's hook is in use, owned or shared: keep the
+ * hook copying at our rate. Another app (a real OBS at 30 fps) can slow it
+ * at any time, and every tick it stays slow can cost us a game picture.
+ * Not while paused (tabbed out): we take no pictures then.
+ * Four times a second: notice when the capture we read has stopped. The hook
  * closes a capture's texture section when it stops it (another app's stop
  * event, a lost keep-alive); a new capture gets a new id, which the tick
  * opens. A section gone with no new id means nobody restarted the hook. */
 static void check_shared_capture(struct game_capture *gc)
 {
-	uint64_t now = GetTickCount64();
-	if (now - gc->last_share_check_ts < 250 || !gc->global_hook_info)
+	if (!gc->global_hook_info)
 		return;
-	gc->last_share_check_ts = now;
-	lower_shared_frame_interval(gc);
+	/* the correction: one read of shared memory, and a write only when it
+	 * is slower; skipped while paused */
+	uint64_t now = GetTickCount64();
+	if (!hook_share_tick(&gc->last_share_check_ts, now, gc->pause,
+			     correct_frame_interval, gc))
+		return;
+	log_interval_corrections(gc, false);
 
 	if (!gc->capturing) {
 		uint64_t since = gc->last_takeover_ts ? gc->last_takeover_ts
