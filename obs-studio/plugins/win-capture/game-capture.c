@@ -1290,7 +1290,7 @@ static void lower_shared_frame_interval(struct game_capture *gc)
 	enum hook_share_interval_write write = hook_share_interval_apply(
 		&gc->global_hook_info->frame_interval, own,
 		&gc->interval_written, &gc->interval_stats, GetTickCount64(),
-		swap_frame_interval, &found, &first);
+		gc->pause, swap_frame_interval, &found, &first);
 	char map[16];
 	switch (write) {
 	case HOOK_SHARE_INTERVAL_FIRST:
@@ -2836,7 +2836,7 @@ static void check_shared_capture(struct game_capture *gc)
 	/* the correction: one read of shared memory, and a write only when it
 	 * is slower; skipped while paused */
 	uint64_t now = GetTickCount64();
-	if (!hook_share_tick(&gc->last_share_check_ts, now, gc->pause,
+	if (!hook_share_tick(&gc->last_share_check_ts, now,
 			     correct_frame_interval, gc))
 		return;
 	log_interval_corrections(gc, false);

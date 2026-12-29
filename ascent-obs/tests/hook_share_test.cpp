@@ -152,15 +152,22 @@ struct TickModel {
     uint64_t found;
     bool first;
     if (hook_share_interval_apply(&m->slot, m->own, &m->written, &m->stats,
-                                  m->now, TestSwap, &found, &first) ==
+                                  m->now, m->paused, TestSwap, &found,
+                                  &first) ==
         HOOK_SHARE_INTERVAL_FIRST)
       m->firsts++;
     if (first) m->first_corrections++;
   }
   void Tick(uint64_t t) {
     now = t;
-    if (hook_share_tick(&last_check_ts, now, paused, Correct, this))
+    if (hook_share_tick(&last_check_ts, now, Correct, this))
       health_checks++;
+  }
+  // reset_frame_interval (init, takeover, every ~2 s) calls
+  // lower_shared_frame_interval directly, outside the tick
+  void Reset(uint64_t t) {
+    now = t;
+    Correct(this);
   }
 };
 
@@ -228,7 +235,7 @@ void TestHealthChecksStayFourASecond() {
 void TestRewritesEvery2sCorrectedWithinOneTick() {
   printf("OBS rewrites every 2.03 s\n");
   int failures_before = failures;
-  // every alignment of OBS's 2.03 s clock against our 60 fps ticks
+  // 16 alignments of OBS's 2.03 s clock against our 60 fps ticks
   // (microseconds; ticks every 16667 us)
   for (uint64_t offset_us = 0; offset_us < 16667; offset_us += 1111) {
     TickModel m;
@@ -328,6 +335,41 @@ void TestPausedLeavesTheIntervalAlone() {
   CHECK(m.first_corrections == 1);
 }
 
+void TestPausedInitAndTakeover() {
+  printf("paused init and takeover\n");
+  // shared: we hook while tabbed out, OBS's 33 ms is there; init's
+  // reset_frame_interval leaves it, and the first tick after resuming fixes it
+  TickModel shared;
+  shared.paused = true;
+  shared.slot = kObs30;
+  shared.Reset(1000);
+  CHECK(shared.slot == kObs30);
+  CHECK(shared.stats.total == 0);
+  shared.Tick(1016);
+  CHECK(shared.slot == kObs30);
+  shared.paused = false;
+  shared.Tick(1033);
+  CHECK(shared.slot == kOurs);
+  CHECK(shared.stats.total == 1);
+  // owned: an empty hook still gets ours while paused (at 0 it would copy
+  // every frame the game draws), and that is no correction
+  TickModel owned;
+  owned.paused = true;
+  owned.Reset(1000);
+  CHECK(owned.slot == kOurs);
+  CHECK(owned.firsts == 1);
+  CHECK(owned.stats.total == 0);
+  // a takeover while paused: OBS's slower value stays until we resume
+  owned.slot = kObs30;
+  owned.Reset(2000);
+  CHECK(owned.slot == kObs30);
+  CHECK(owned.stats.total == 0);
+  owned.paused = false;
+  owned.Reset(2016);
+  CHECK(owned.slot == kOurs);
+  CHECK(owned.stats.total == 1);
+}
+
 void TestCorrectionLogIsRateLimited() {
   printf("correction log\n");
   hook_share_interval_stats s{};
@@ -372,6 +414,7 @@ int main() {
   TestTakeoverKeepsCorrecting();
   TestSwapLostToAFasterWriter();
   TestPausedLeavesTheIntervalAlone();
+  TestPausedInitAndTakeover();
   TestCorrectionLogIsRateLimited();
   if (failures) {
     printf("%d check(s) failed\n", failures);

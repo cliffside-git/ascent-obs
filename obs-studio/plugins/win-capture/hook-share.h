@@ -189,12 +189,18 @@ typedef uint64_t (*hook_share_swap_fn)(volatile uint64_t *slot,
  * if it is unset or slower, and count it. The other app may write between
  * our read and our swap: then its value stays (the next tick decides again)
  * and this returns KEEP. `*found`: the interval we replaced. `*first`: this
- * was the capture's first correction, for the caller to log. */
+ * was the capture's first correction, for the caller to log.
+ * `paused` (tabbed out): we take no pictures, so the other app keeps the rate
+ * it asked for, and the first call after resuming corrects. Every caller
+ * (each tick, and reset_frame_interval at init, takeover and every ~2 s)
+ * comes through here. Only an empty hook is still given ours: at 0 the hook
+ * copies every frame the game draws. */
 static inline enum hook_share_interval_write
 hook_share_interval_apply(volatile uint64_t *slot, uint64_t own,
 			  uint64_t *written,
 			  struct hook_share_interval_stats *stats, uint64_t now,
-			  hook_share_swap_fn swap, uint64_t *found, bool *first)
+			  bool paused, hook_share_swap_fn swap, uint64_t *found,
+			  bool *first)
 {
 	uint64_t current = *slot;
 	enum hook_share_interval_write write =
@@ -203,6 +209,8 @@ hook_share_interval_apply(volatile uint64_t *slot, uint64_t own,
 	*first = false;
 	if (write == HOOK_SHARE_INTERVAL_KEEP)
 		return write;
+	if (paused && write != HOOK_SHARE_INTERVAL_FIRST)
+		return HOOK_SHARE_INTERVAL_KEEP;
 	if (swap(slot, own, current) != current)
 		return HOOK_SHARE_INTERVAL_KEEP;
 	*written = own;
@@ -212,16 +220,13 @@ hook_share_interval_apply(volatile uint64_t *slot, uint64_t own,
 }
 
 /* One video tick of check_shared_capture, in its order: the interval
- * correction (`correct`) every tick, except while the capture is paused
- * (tabbed out: we take no pictures, so the other app keeps the rate it asked
- * for; the first tick after it resumes corrects again), then the 250 ms gate.
- * Returns whether the capture-health checks run this tick. */
+ * correction (`correct`, which skips while paused: hook_share_interval_apply)
+ * every tick, then the 250 ms gate. Returns whether the capture-health checks
+ * run this tick. */
 static inline bool hook_share_tick(uint64_t *last_check_ts, uint64_t now,
-				   bool paused, void (*correct)(void *ctx),
-				   void *ctx)
+				   void (*correct)(void *ctx), void *ctx)
 {
-	if (!paused)
-		correct(ctx);
+	correct(ctx);
 	return hook_share_check_due(last_check_ts, now);
 }
 // ASCENT_EDIT_END: OBS hook sharing (interval every tick)
