@@ -11,6 +11,7 @@
 #include <vector>
 #include "cursor-capture.h"
 #include "../../obs-studio/plugins/obs-ffmpeg/replay-tail.h"
+#include "../../obs-studio/plugins/obs-x264/capture-threads.h"
 
 namespace {
 int failures = 0;
@@ -138,7 +139,39 @@ void TestPicture() {
   obs_leave_graphics();
 }
 
+void TestSoftwareThreads() {
+  const auto threads = [](int cores, int height, int num, int den = 1,
+                          const char* preset = "veryfast", const char* tune = "",
+                          const char* opts = "", bool capture = true) {
+    return capture_frame_threads(capture, cores, 1920, height, num, den, preset, tune, opts);
+  };
+  CHECK(threads(32, 1080, 60) == 8);
+  CHECK(threads(32, 1080, 60000, 1001) == 8);
+  CHECK(threads(16, 720, 60) == 6);
+  CHECK(threads(16, 1080, 30000, 1001) == 6);
+  CHECK(threads(8, 720, 60) == 0);
+  CHECK(threads(32, 1080, 120) == 0);
+  CHECK(threads(32, 1440, 60) == 0);
+  CHECK(threads(32, 1080, 60, 0) == 0);
+  CHECK(threads(32, 1080, 60, 1, "fast") == 0);
+  CHECK(threads(32, 1080, 60, 1, "veryfast", "zerolatency") == 0);
+  CHECK(threads(32, 1080, 60, 1, "veryfast", "", "threads=15") == 0);
+  CHECK(threads(32, 1080, 60, 1, "veryfast", "", "", false) == 0);
+}
+
 void TestReplayTail() {
+  // x264 with B-pyramid can emit the middle B picture before the first.
+  replay_tail cpu = {};
+  replay_tail_video(&cpu, 60, 1, true);
+  replay_tail_video(&cpu, 64, 1, false);
+  CHECK(!replay_tail_ready(&cpu, 164, 164, 1));
+  replay_tail_video(&cpu, 62, 1, false);
+  CHECK(!replay_tail_ready(&cpu, 164, 162, 2));
+  replay_tail_video(&cpu, 61, 1, false);
+  CHECK(!replay_tail_ready(&cpu, 164, 161, 3));
+  replay_tail_video(&cpu, 63, 1, false);
+  CHECK(replay_tail_ready(&cpu, 164, 163, 4));
+
   replay_tail tail = {};
   replay_tail_video(&tail, 0, 1, true);
   CHECK(!replay_tail_ready(&tail, 100, 99, 1));
@@ -263,6 +296,7 @@ int main() {
   TestPreset();
   TestGameRecording();
   TestCursor();
+  TestSoftwareThreads();
   TestReplayTail();
   TestRaw(256);
   TestRaw(128);

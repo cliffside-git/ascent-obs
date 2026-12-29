@@ -37,7 +37,7 @@ struct ffmpeg_muxer {
 
 	/* replay buffer */
 	int64_t save_ts;
-	bool drain_amf_h264;
+	bool drain_h264;
 	struct replay_tail tail;
 	int64_t save_start_pts_usec;
 	struct dstr replay_path;

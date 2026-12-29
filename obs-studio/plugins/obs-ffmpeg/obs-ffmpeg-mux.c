@@ -588,17 +588,18 @@ static void init_recording_tail(struct ffmpeg_muxer *stream)
 {
 	obs_encoder_t *video = obs_output_get_video_encoder(stream->output);
 	obs_data_t *settings = video ? obs_encoder_get_settings(video) : NULL;
-	stream->drain_amf_h264 = settings &&
+	const char *id = video ? obs_encoder_get_id(video) : NULL;
+	stream->drain_h264 = settings && id &&
 		(obs_data_get_bool(settings, "desktop_replay") ||
 		 obs_data_get_bool(settings, "game_recording")) &&
-		!strcmp(obs_encoder_get_id(video), "h264_texture_amf");
+		(!strcmp(id, "h264_texture_amf") || !strcmp(id, "obs_x264"));
 	obs_data_release(settings);
 	memset(&stream->tail, 0, sizeof(stream->tail));
 }
 
 static void track_file_packet(struct ffmpeg_muxer *stream, const struct encoder_packet *packet)
 {
-	if (stream->drain_amf_h264 && packet->type == OBS_ENCODER_VIDEO)
+	if (stream->drain_h264 && packet->type == OBS_ENCODER_VIDEO)
 		replay_tail_video(&stream->tail, packet->pts, packet->timebase_num, packet->keyframe);
 }
 
@@ -1235,7 +1236,7 @@ static void ffmpeg_mux_data(void *data, struct encoder_packet *packet)
 		/* Finish pictures preceding a reference frame already written.
 		 * Preserve immediate force-stop and the normal DTS cutoff. */
 		if (packet->sys_dts_usec >= stream->stop_ts &&
-		    (!stream->drain_amf_h264 || stream->stop_ts <= 1 ||
+		    (!stream->drain_h264 || stream->stop_ts <= 1 ||
 		     replay_tail_ready(&stream->tail, stream->stop_ts, packet->sys_dts_usec, os_gettime_ns()))) {
 			deactivate(stream, 0);
 			return;
@@ -2125,7 +2126,7 @@ static void replay_buffer_data(void *data, struct encoder_packet *packet)
 	if (packet->type == OBS_ENCODER_VIDEO) {
 		if (packet->keyframe)
 			stream->keyframes++;
-		if (stream->drain_amf_h264)
+		if (stream->drain_h264)
 			replay_tail_video(&stream->tail, packet->pts,
 					  packet->timebase_num, packet->keyframe);
 	}
@@ -2160,7 +2161,7 @@ static void replay_buffer_data(void *data, struct encoder_packet *packet)
 	}
 
 	bool ready = stream->save_ts && packet->sys_pts_usec >= stream->save_ts;
-	if (stream->drain_amf_h264 && stream->save_ts)
+	if (stream->drain_h264 && stream->save_ts)
 		ready = replay_tail_ready(&stream->tail, stream->save_ts,
 					  packet->sys_pts_usec, os_gettime_ns());
 	if (force_stop_capture_replay(stream, packet) || ready) {

@@ -29,6 +29,7 @@
 #endif
 
 #include <x264.h>
+#include "capture-threads.h"
 
 #define do_log_enc(level, encoder, format, ...)     \
 	blog(level, "[x264 encoder: '%s'] " format, \
@@ -585,6 +586,28 @@ static void log_custom_options(struct obs_x264 *obsx264,
 	bfree(settings_string);
 }
 
+/* x264 auto threading can hold dozens of full frames on high-core
+ * machines. Keep the default preset and its lookahead, but limit the
+ * number of simultaneous frames for ordinary real-time captures. */
+static void limit_capture_threads(struct obs_x264 *obsx264, obs_data_t *settings,
+				  const char *preset, const char *tune)
+{
+	x264_param_t *p = &obsx264->params;
+	if (p->i_threads != X264_THREADS_AUTO || p->b_sliced_threads)
+		return;
+
+	const bool capture = obs_data_get_bool(settings, "desktop_replay") ||
+			     obs_data_get_bool(settings, "game_recording");
+	const int limit = capture_frame_threads(
+		capture, os_get_logical_cores(), p->i_width, p->i_height,
+		p->i_fps_num, p->i_fps_den, preset, tune,
+		obs_data_get_string(settings, "x264opts"));
+	if (limit) {
+		p->i_threads = limit;
+		info("capture frame threads: %d", limit);
+	}
+}
+
 static bool update_settings(struct obs_x264 *obsx264, obs_data_t *settings,
 			    bool update)
 {
@@ -626,8 +649,10 @@ static bool update_settings(struct obs_x264 *obsx264, obs_data_t *settings,
 			log_custom_options(obsx264, &options);
 		}
 
-		if (!obsx264->context)
+		if (!obsx264->context) {
 			apply_x264_profile(obsx264, profile);
+			limit_capture_threads(obsx264, settings, preset, tune);
+		}
 	}
 
 	obs_free_options(options);

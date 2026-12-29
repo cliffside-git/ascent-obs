@@ -633,19 +633,41 @@ static inline void render_video(struct obs_core_video_mix *video,
 	const bool single_gpu = gpu_active && !raw_active && video->gpu_conversion &&
 				obs->video.mixes.num == 1;
 	const bool batch_game = single_gpu && os_atomic_load_bool(&video->game_recording);
-	if (single_gpu && os_atomic_load_bool(&video->desktop_replay)) {
+	const bool single_raw = raw_active && !gpu_active && video->gpu_conversion &&
+				obs->video.mixes.num == 1 &&
+				os_atomic_load_long(&video->raw_active) == 1 &&
+				os_atomic_load_bool(&video->raw_desktop);
+	if (single_raw || (single_gpu && os_atomic_load_bool(&video->desktop_replay))) {
 		pthread_mutex_lock(&obs->data.draw_callbacks_mutex);
 		bool callbacks = obs->data.draw_callbacks.num ||
 				 obs->data.rendered_callbacks.num;
 		pthread_mutex_unlock(&obs->data.draw_callbacks_mutex);
 		if (!callbacks)
 			stamp = obs_desktop_stamp(video);
-		if (repeat_desktop(video, stamp)) {
+		if (single_gpu && repeat_desktop(video, stamp)) {
 			/* The main texture is still current for previews and
 			 * the recorder's black-frame watchdog. */
 			video->texture_rendered = true;
 			return;
 		}
+	}
+
+	if (raw_active) {
+		/* Only reuse an uninterrupted run of the same scene. A callback,
+		 * transform change or invalid source breaks the run even if the
+		 * monitor later reports the same generation. Warm both staging
+		 * slots before skipping the draw and the GPU readback copy. */
+		if (stamp && stamp != video->raw_desktop_stamp)
+			video->raw_epoch++;
+		video->raw_desktop_stamp = stamp;
+		const uint64_t epoch = stamp ? video->raw_epoch : 0;
+		if (epoch && video->textures_copied[cur_texture] &&
+		    video->staged_epoch[cur_texture] == epoch) {
+			unmap_last_surface(video);
+			video->texture_rendered = true;
+			return;
+		}
+		video->staged_epoch[cur_texture] = epoch;
 	}
 
 	gs_begin_scene();
@@ -931,7 +953,8 @@ static inline void copy_rgbx_frame(struct video_frame *output,
 }
 
 static inline void output_video_data(struct obs_core_video_mix *video,
-				     struct video_data *input_frame, int count)
+				     struct video_data *input_frame, int count,
+				     uint64_t epoch)
 {
 	const struct video_output_info *info;
 	struct video_frame output_frame;
@@ -939,18 +962,20 @@ static inline void output_video_data(struct obs_core_video_mix *video,
 
 	info = video_output_get_info(video->video);
 
-	locked = video_output_lock_frame(video->video, &output_frame, count,
-					 input_frame->timestamp);
-	if (locked) {
+	bool reused;
+	locked = video_output_lock_frame_cached(video->video, &output_frame,
+						count, input_frame->timestamp,
+						epoch, &reused);
+	if (locked && !reused) {
 		if (video->gpu_conversion) {
 			set_gpu_converted_data(&output_frame, input_frame,
 					       info);
 		} else {
 			copy_rgbx_frame(&output_frame, input_frame, info);
 		}
-
-		video_output_unlock_frame(video->video);
 	}
+	if (locked)
+		video_output_unlock_frame(video->video);
 }
 
 static inline void video_sleep(struct obs_core_video *video, uint64_t *p_time,
@@ -1045,7 +1070,8 @@ static inline void output_frame(struct obs_core_video_mix *video)
 
 		frame.timestamp = vframe_info.timestamp;
 		profile_start(output_frame_output_video_data_name);
-		output_video_data(video, &frame, vframe_info.count);
+		output_video_data(video, &frame, vframe_info.count,
+				  video->staged_epoch[prev_texture]);
 		profile_end(output_frame_output_video_data_name);
 	}
 
@@ -1083,6 +1109,8 @@ static void clear_base_frame_data(struct obs_core_video_mix *video)
 
 static void clear_raw_frame_data(struct obs_core_video_mix *video)
 {
+	video->raw_desktop_stamp = 0;
+	memset(video->staged_epoch, 0, sizeof(video->staged_epoch));
 	memset(video->textures_copied, 0, sizeof(video->textures_copied));
 	deque_free(&video->vframe_info_buffer);
 }

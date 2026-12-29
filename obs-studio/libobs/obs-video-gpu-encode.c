@@ -250,7 +250,7 @@ bool init_gpu_encoding(struct obs_core_video_mix *video)
 	 * one additional texture of headroom for bursts. */
 	deque_reserve(&video->gpu_encoder_avail_queue,
 		      NUM_ENCODE_TEXTURES * sizeof(struct obs_tex_frame));
-	size_t initial = video->grow_encode_textures ? (game ? 5 : 4) : NUM_ENCODE_TEXTURES;
+	size_t initial = video->grow_encode_textures ? (game ? 4 : 3) : NUM_ENCODE_TEXTURES;
 	for (size_t i = 0; i < initial; i++) {
 		if (!obs_add_encode_texture(video))
 			return false;

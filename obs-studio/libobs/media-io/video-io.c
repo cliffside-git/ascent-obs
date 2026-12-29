@@ -36,6 +36,7 @@ extern profiler_name_store_t *obs_get_profiler_name_store(void);
 
 struct cached_frame_info {
 	struct video_data frame;
+	uint64_t epoch;
 	int skipped;
 	int count;
 };
@@ -522,6 +523,15 @@ const struct video_output_info *video_output_get_info(const video_t *video)
 bool video_output_lock_frame(video_t *video, struct video_frame *frame,
 			     int count, uint64_t timestamp)
 {
+	bool reused;
+	return video_output_lock_frame_cached(video, frame, count, timestamp, 0,
+					      &reused);
+}
+
+bool video_output_lock_frame_cached(video_t *video, struct video_frame *frame,
+				    int count, uint64_t timestamp,
+				    uint64_t epoch, bool *reused)
+{
 	struct cached_frame_info *cfi;
 	bool locked;
 
@@ -550,6 +560,8 @@ bool video_output_lock_frame(video_t *video, struct video_frame *frame,
 			video_frame_init((struct video_frame *)&cfi->frame,
 					 video->info.format, video->info.width,
 					 video->info.height);
+		*reused = epoch && epoch == cfi->epoch;
+		cfi->epoch = epoch;
 		cfi->frame.timestamp = timestamp;
 		cfi->count = count;
 		cfi->skipped = 0;

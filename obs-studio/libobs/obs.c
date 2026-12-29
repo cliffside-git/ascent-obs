@@ -3188,11 +3188,13 @@ struct obs_core_video_mix *get_mix_for_video(video_t *v)
 void start_raw_video(video_t *v, const struct video_scale_info *conversion,
 		     uint32_t frame_rate_divisor,
 		     void (*callback)(void *param, struct video_data *frame),
-		     void *param)
+		     void *param, bool desktop)
 {
 	struct obs_core_video_mix *video = get_mix_for_video(v);
-	if (video)
-		os_atomic_inc_long(&video->raw_active);
+	if (video) {
+		long count = os_atomic_inc_long(&video->raw_active);
+		os_atomic_set_bool(&video->raw_desktop, desktop && count == 1);
+	}
 	video_output_connect2(v, conversion, frame_rate_divisor, callback,
 			      param);
 }
@@ -3221,7 +3223,7 @@ void obs_add_raw_video_callback2(
 {
 	struct obs_core_video_mix *video = obs->video.main_mix;
 	start_raw_video(video->video, conversion, frame_rate_divisor, callback,
-			param);
+			param, false);
 }
 
 void obs_remove_raw_video_callback(void (*callback)(void *param,

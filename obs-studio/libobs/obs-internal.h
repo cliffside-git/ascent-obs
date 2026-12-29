@@ -301,6 +301,11 @@ struct obs_core_video_mix {
 	gs_stagesurf_t *mapped_surfaces[NUM_CHANNELS];
 	int cur_texture;
 	volatile long raw_active;
+	volatile bool raw_desktop;
+	/* These identifiers belong exclusively to the graphics thread. */
+	uint64_t raw_desktop_stamp;
+	uint64_t raw_epoch;
+	uint64_t staged_epoch[NUM_TEXTURES];
 	volatile long gpu_encoder_active;
 	bool gpu_was_active;
 	bool raw_was_active;
@@ -552,7 +557,7 @@ extern void
 start_raw_video(video_t *video, const struct video_scale_info *conversion,
 		uint32_t frame_rate_divisor,
 		void (*callback)(void *param, struct video_data *frame),
-		void *param);
+		void *param, bool desktop);
 extern void stop_raw_video(video_t *video,
 			   void (*callback)(void *param,
 					    struct video_data *frame),
