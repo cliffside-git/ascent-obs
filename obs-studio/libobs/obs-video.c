@@ -719,6 +719,25 @@ static inline void render_video(struct obs_core_video_mix *video,
 	gs_end_scene();
 }
 
+/* Both staging slots must be current. Probe the CPU queue before mapping
+ * the previous slot. A miss leaves timing and skipped-frame accounting to
+ * the normal download path. */
+static bool repeat_staged_frame(struct obs_core_video_mix *video, int cur, int prev)
+{
+	const uint64_t epoch = video->staged_epoch[prev];
+	struct obs_vframe_info info;
+	if (!epoch || epoch != video->staged_epoch[cur] ||
+	    !video->textures_copied[prev] ||
+	    video->vframe_info_buffer.size < sizeof(info))
+		return false;
+
+	deque_peek_front(&video->vframe_info_buffer, &info, sizeof(info));
+	if (!video_output_try_repeat(video->video, info.count, info.timestamp, epoch))
+		return false;
+	deque_pop_front(&video->vframe_info_buffer, NULL, sizeof(info));
+	return true;
+}
+
 static inline bool download_frame(struct obs_core_video_mix *video,
 				  int prev_texture, struct video_data *frame)
 {
@@ -1050,7 +1069,7 @@ static inline void output_frame(struct obs_core_video_mix *video)
 	GS_DEBUG_MARKER_END();
 	profile_end(output_frame_render_video_name);
 
-	if (raw_active) {
+	if (raw_active && !repeat_staged_frame(video, cur_texture, prev_texture)) {
 		profile_start(output_frame_download_frame_name);
 		frame_ready = download_frame(video, prev_texture, &frame);
 		profile_end(output_frame_download_frame_name);

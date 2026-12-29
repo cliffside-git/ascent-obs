@@ -53,8 +53,6 @@ struct obs_x264 {
 	x264_param_t params;
 	x264_t *context;
 
-	DARRAY(uint8_t) packet_data;
-
 	uint8_t *extra_data;
 	uint8_t *sei;
 
@@ -98,7 +96,6 @@ static void obs_x264_destroy(void *data)
 	if (obsx264) {
 		os_end_high_performance(obsx264->performance_token);
 		clear_data(obsx264);
-		da_free(obsx264->packet_data);
 		bfree(obsx264);
 	}
 }
@@ -598,13 +595,19 @@ static void limit_capture_threads(struct obs_x264 *obsx264, obs_data_t *settings
 
 	const bool capture = obs_data_get_bool(settings, "desktop_replay") ||
 			     obs_data_get_bool(settings, "game_recording");
-	const int limit = capture_frame_threads(
+	const struct capture_thread_limits limits = capture_thread_limits_for(
 		capture, os_get_logical_cores(), p->i_width, p->i_height,
 		p->i_fps_num, p->i_fps_den, preset, tune,
 		obs_data_get_string(settings, "x264opts"));
-	if (limit) {
-		p->i_threads = limit;
-		info("capture frame threads: %d", limit);
+	if (limits.frames) {
+		p->i_threads = limits.frames;
+		info("capture frame threads: %d", limits.frames);
+	}
+	/* Keep the lookahead worker and rc.i_lookahead. Only shorten the
+	 * queue between the input and the worker. */
+	if (limits.short_queue && p->i_sync_lookahead == X264_SYNC_LOOKAHEAD_AUTO) {
+		p->i_sync_lookahead = 1;
+		info("capture lookahead queue: 1");
 	}
 }
 
@@ -760,23 +763,13 @@ static void *obs_x264_create(obs_data_t *settings, obs_encoder_t *encoder)
 	return obsx264;
 }
 
-static void parse_packet(struct obs_x264 *obsx264,
-			 struct encoder_packet *packet, x264_nal_t *nals,
-			 int nal_count, x264_picture_t *pic_out)
+static void parse_packet(struct encoder_packet *packet, x264_nal_t *nals,
+			 int bytes, const x264_picture_t *pic_out)
 {
-	if (!nal_count)
-		return;
-
-	da_resize(obsx264->packet_data, 0);
-
-	for (int i = 0; i < nal_count; i++) {
-		x264_nal_t *nal = nals + i;
-		da_push_back_array(obsx264->packet_data, nal->p_payload,
-				   nal->i_payload);
-	}
-
-	packet->data = obsx264->packet_data.array;
-	packet->size = obsx264->packet_data.num;
+	/* x264 guarantees consecutive payloads valid until the next encode.
+	 * libobs delivers them synchronously and copies queued packets. */
+	packet->data = nals[0].p_payload;
+	packet->size = (size_t)bytes;
 	packet->type = OBS_ENCODER_VIDEO;
 	packet->pts = pic_out->i_pts;
 	packet->dts = pic_out->i_dts;
@@ -891,7 +884,8 @@ static bool obs_x264_encode(void *data, struct encoder_frame *frame,
 	}
 
 	*received_packet = (nal_count != 0);
-	parse_packet(obsx264, packet, nals, nal_count, &pic_out);
+	if (*received_packet)
+		parse_packet(packet, nals, ret, &pic_out);
 
 	return true;
 }

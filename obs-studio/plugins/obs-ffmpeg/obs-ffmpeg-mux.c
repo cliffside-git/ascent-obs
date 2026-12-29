@@ -174,13 +174,12 @@ static const char *ffmpeg_mpegts_mux_getname(void *type)
 
 static inline void replay_buffer_clear(struct ffmpeg_muxer *stream)
 {
-	while (stream->packets.size > 0) {
-		struct encoder_packet pkt;
-		deque_pop_front(&stream->packets, &pkt, sizeof(pkt));
-		obs_encoder_packet_release(&pkt);
+	while (stream->replay_history.size) {
+		struct replay_packet stored;
+		deque_pop_front(&stream->replay_history, &stored, sizeof(stored));
+		replay_packet_release(&stored);
 	}
-
-	deque_free(&stream->packets);
+	deque_free(&stream->replay_history);
 
 	while (stream->replay_pending_packets.size > 0) {
 		struct encoder_packet pkt;
@@ -210,6 +209,7 @@ static void ffmpeg_mux_destroy(void *data)
 	for (size_t i = 0; i < stream->mux_packets.num; i++)
 		obs_encoder_packet_release(&stream->mux_packets.array[i]);
 	da_free(stream->mux_packets);
+	replay_packets_free(&stream->replay_snapshot);
 	deque_free(&stream->packets);
 
 	os_process_pipe_destroy(stream->pipe);
@@ -589,10 +589,12 @@ static void init_recording_tail(struct ffmpeg_muxer *stream)
 	obs_encoder_t *video = obs_output_get_video_encoder(stream->output);
 	obs_data_t *settings = video ? obs_encoder_get_settings(video) : NULL;
 	const char *id = video ? obs_encoder_get_id(video) : NULL;
-	stream->drain_h264 = settings && id &&
-		(obs_data_get_bool(settings, "desktop_replay") ||
-		 obs_data_get_bool(settings, "game_recording")) &&
-		(!strcmp(id, "h264_texture_amf") || !strcmp(id, "obs_x264"));
+	/* A shared x264 encoder may have been created by the full recording
+	 * before replay was armed. Its B pictures also need a complete tail. */
+	const bool capture = settings && (obs_data_get_bool(settings, "desktop_replay") ||
+					  obs_data_get_bool(settings, "game_recording"));
+	stream->drain_h264 = id && (!strcmp(id, "obs_x264") ||
+				   (capture && !strcmp(id, "h264_texture_amf")));
 	obs_data_release(settings);
 	memset(&stream->tail, 0, sizeof(stream->tail));
 }
@@ -1568,6 +1570,11 @@ static bool replay_buffer_start(void *data)
 
 	obs_data_t *s = obs_output_get_settings(stream->output);
 	init_recording_tail(stream);
+	/* A file and a replay may share an encoder created for the file.
+	 * Detect its codec independently of capture or stop timing flags. */
+	obs_encoder_t *video = obs_output_get_video_encoder(stream->output);
+	const char *codec = video ? obs_encoder_get_codec(video) : NULL;
+	stream->compact_h264 = codec && !strcmp(codec, "h264");
 
 	stream->max_time = obs_data_get_int(s, "max_time_sec") * 1000000LL;
 	stream->max_size = obs_data_get_int(s, "max_size_mb") * (1024 * 1024);
@@ -1595,30 +1602,30 @@ static bool replay_buffer_start(void *data)
 
 static bool purge_front(struct ffmpeg_muxer *stream)
 {
-	struct encoder_packet pkt;
+	struct replay_packet pkt;
 	bool keyframe;
 
-	if (!stream->packets.size)
+	if (!stream->replay_history.size)
 		return false;
 
-	deque_pop_front(&stream->packets, &pkt, sizeof(pkt));
+	deque_pop_front(&stream->replay_history, &pkt, sizeof(pkt));
 
-	keyframe = pkt.type == OBS_ENCODER_VIDEO && pkt.keyframe;
+	keyframe = pkt.packet.type == OBS_ENCODER_VIDEO && pkt.packet.keyframe;
 
 	if (keyframe)
 		stream->keyframes--;
 
-	if (!stream->packets.size) {
+	if (!stream->replay_history.size) {
 		stream->cur_size = 0;
 		stream->cur_time = 0;
 	} else {
-		struct encoder_packet first;
-		deque_peek_front(&stream->packets, &first, sizeof(first));
-		stream->cur_time = first.dts_usec;
-		stream->cur_size -= (int64_t)pkt.size;
+		struct replay_packet first;
+		deque_peek_front(&stream->replay_history, &first, sizeof(first));
+		stream->cur_time = first.packet.dts_usec;
+		stream->cur_size -= (int64_t)pkt.full_size;
 	}
 
-	obs_encoder_packet_release(&pkt);
+	replay_packet_release(&pkt);
 	return keyframe;
 }
 
@@ -1632,13 +1639,13 @@ static inline void purge(struct ffmpeg_muxer *stream)
 			stream->fully_armed = true;
 		}
 
-		struct encoder_packet pkt;
+		struct replay_packet pkt;
 
 		for (;;) {
-			if (!stream->packets.size)
+			if (!stream->replay_history.size)
 				return;
-			deque_peek_front(&stream->packets, &pkt, sizeof(pkt));
-			if (pkt.type == OBS_ENCODER_VIDEO && pkt.keyframe)
+			deque_peek_front(&stream->replay_history, &pkt, sizeof(pkt));
+			if (pkt.packet.type == OBS_ENCODER_VIDEO && pkt.packet.keyframe)
 				return;
 
 			purge_front(stream);
@@ -1650,7 +1657,7 @@ static inline void replay_buffer_purge(struct ffmpeg_muxer *stream,
 				       struct encoder_packet *pkt)
 {
 	if (stream->max_size) {
-		if (!stream->packets.size || stream->keyframes <= 2)
+		if (!stream->replay_history.size || stream->keyframes <= 2)
 			return;
 
 		while ((stream->cur_size + (int64_t)pkt->size) >
@@ -1658,39 +1665,42 @@ static inline void replay_buffer_purge(struct ffmpeg_muxer *stream,
 			purge(stream);
 	}
 
-	if (!stream->packets.size || stream->keyframes <= 2)
+	if (!stream->replay_history.size || stream->keyframes <= 2)
 		return;
 
 	while ((pkt->dts_usec - stream->cur_time) > stream->max_time)
 		purge(stream);
 }
 
-static void insert_packet(mux_packets_t *packets, struct encoder_packet *packet,
+static void insert_packet(replay_packets_t *packets,
+			  struct replay_packet *stored,
 			  int64_t video_offset, int64_t *audio_offsets,
 			  int64_t video_pts_offset, int64_t *audio_dts_offsets)
 {
-	struct encoder_packet pkt;
+	struct replay_packet copy;
+	struct encoder_packet *pkt = &copy.packet;
 	size_t idx;
 
-	obs_encoder_packet_ref(&pkt, packet);
+	replay_packet_copy(&copy, &stored->packet, stored->packet.size,
+			   stored->full_size);
 
-	if (pkt.type == OBS_ENCODER_VIDEO) {
-		pkt.dts_usec -= video_offset;
-		pkt.dts -= video_pts_offset;
-		pkt.pts -= video_pts_offset;
+	if (pkt->type == OBS_ENCODER_VIDEO) {
+		pkt->dts_usec -= video_offset;
+		pkt->dts -= video_pts_offset;
+		pkt->pts -= video_pts_offset;
 	} else {
-		pkt.dts_usec -= audio_offsets[pkt.track_idx];
-		pkt.dts -= audio_dts_offsets[pkt.track_idx];
-		pkt.pts -= audio_dts_offsets[pkt.track_idx];
+		pkt->dts_usec -= audio_offsets[pkt->track_idx];
+		pkt->dts -= audio_dts_offsets[pkt->track_idx];
+		pkt->pts -= audio_dts_offsets[pkt->track_idx];
 	}
 
 	for (idx = packets->num; idx > 0; idx--) {
-		struct encoder_packet *p = packets->array + (idx - 1);
-		if (p->dts_usec < pkt.dts_usec)
+		struct encoder_packet *p = &packets->array[idx - 1].packet;
+		if (p->dts_usec < pkt->dts_usec)
 			break;
 	}
 
-	da_insert(*packets, idx, &pkt);
+	da_insert(*packets, idx, &copy);
 }
 
 static void replay_buffer_stop_mux_thread(void *data)
@@ -1727,6 +1737,8 @@ static void *replay_buffer_mux_thread(void *data)
 {
 	struct ffmpeg_muxer *stream = data;
 	bool error = false;
+	DARRAY(uint8_t) scratch;
+	da_init(scratch);
 
 	bool video_created = false;
 	start_pipe(stream, stream->path.array);
@@ -1744,17 +1756,24 @@ static void *replay_buffer_mux_thread(void *data)
 		goto error;
 	}
 
-	for (size_t i = 0; i < stream->mux_packets.num; i++) {
-		struct encoder_packet *pkt = &stream->mux_packets.array[i];
-		if (!write_packet(stream, pkt)) {
+	/* Reconstruct one packet at a time on the writer thread. Even a long
+	 * recording needs at most one packet of scratch space. */
+	for (size_t i = 0; i < stream->replay_snapshot.num; i++) {
+		struct replay_packet *stored = &stream->replay_snapshot.array[i];
+		if (stored->full_size != stored->packet.size)
+			da_resize(scratch, stored->full_size);
+		struct encoder_packet pkt;
+		replay_restore_packet(stored, &pkt, scratch.array);
+		if (!write_packet(stream, &pkt)) {
 			warn("Could not write packet for file '%s'",
 			     stream->path.array);
 			error = true;
 			goto error;
 		}
-		obs_encoder_packet_release(pkt);
+		replay_packet_release(stored);
 	}
-	da_free(stream->mux_packets);
+	da_free(stream->replay_snapshot);
+	da_free(scratch);
 	stream->split_file = true;
 
 	info("Wrote replay buffer to '%s'", stream->path.array);
@@ -1802,10 +1821,8 @@ error:
 	os_process_pipe_destroy(stream->pipe);
 	stream->pipe = NULL;
 	
-	for (size_t i = 0; i < stream->mux_packets.num; i++)
-		obs_encoder_packet_release(&stream->mux_packets.array[i]);
-	
-	da_free(stream->mux_packets);
+	replay_packets_free(&stream->replay_snapshot);
+	da_free(scratch);
 
 	while (stream->replay_pending_packets.size > 0) {
 		struct encoder_packet pkt;
@@ -1836,10 +1853,10 @@ error:
 
 static void replay_buffer_save(struct ffmpeg_muxer *stream)
 {
-	const size_t size = sizeof(struct encoder_packet);
-	size_t num_packets = stream->packets.size / size;
+	const size_t size = sizeof(struct replay_packet);
+	size_t num_packets = stream->replay_history.size / size;
 
-	da_reserve(stream->mux_packets, num_packets);
+	da_reserve(stream->replay_snapshot, num_packets);
 
 	/* ---------------------------- */
 	/* reorder packets */
@@ -1854,8 +1871,9 @@ static void replay_buffer_save(struct ffmpeg_muxer *stream)
 	size_t last_key_frame_index = 0;
 	int64_t video_duration = 0;
 	for (size_t i = 0; i < num_packets; i++) {
-		struct encoder_packet *pkt;
-		pkt = deque_data(&stream->packets, i * size);
+		struct replay_packet *stored =
+			deque_data(&stream->replay_history, i * size);
+		struct encoder_packet *pkt = &stored->packet;
 		if (stream->save_start_pts_usec != 0) {
 			if (!prefix_first_key_frame &&
 			    pkt->sys_pts_usec < stream->save_start_pts_usec) {
@@ -1897,7 +1915,7 @@ static void replay_buffer_save(struct ffmpeg_muxer *stream)
 			}
 		}
 
-		insert_packet(&stream->mux_packets, pkt, video_offset,
+		insert_packet(&stream->replay_snapshot, stored, video_offset,
 			      audio_offsets, video_pts_offset,
 			      audio_dts_offsets);
 
@@ -1923,6 +1941,7 @@ static void replay_buffer_save(struct ffmpeg_muxer *stream)
 						     replay_buffer_mux_thread,
 						     stream) == 0;
 	if (!stream->mux_thread_joinable) {
+		replay_packets_free(&stream->replay_snapshot);
 		warn("Failed to create muxer thread");
 		os_atomic_set_bool(&stream->muxing, false);
 	}
@@ -1953,10 +1972,10 @@ static void deactivate_replay_buffer(struct ffmpeg_muxer *stream, int code)
 
 static void replay_buffer_start_capture(struct ffmpeg_muxer *stream)
 {
-	const size_t size = sizeof(struct encoder_packet);
-	size_t num_packets = stream->packets.size / size;
+	const size_t size = sizeof(struct replay_packet);
+	size_t num_packets = stream->replay_history.size / size;
 
-	da_reserve(stream->mux_packets, num_packets);
+	da_reserve(stream->replay_snapshot, num_packets);
 
 	/* ---------------------------- */
 	/* reorder packets */
@@ -1974,8 +1993,9 @@ static void replay_buffer_start_capture(struct ffmpeg_muxer *stream)
 	bool prefix_first_key_frame = false;
 	int pushed_frames = 0;
 	for (size_t i = 0; i < num_packets; i++) {
-		struct encoder_packet *pkt;
-		pkt = deque_data(&stream->packets, i * size);
+		struct replay_packet *stored =
+			deque_data(&stream->replay_history, i * size);
+		struct encoder_packet *pkt = &stored->packet;
 
 		// replay has tail..
 		if (stream->save_start_pts_usec != 0) {
@@ -2031,7 +2051,7 @@ static void replay_buffer_start_capture(struct ffmpeg_muxer *stream)
 			}
 		}
 
-		insert_packet(&stream->mux_packets, pkt,
+		insert_packet(&stream->replay_snapshot, stored,
 			      stream->video_offset, stream->audio_offsets,
 			      stream->video_pts_offset,
 			      stream->audio_dts_offsets);
@@ -2051,7 +2071,7 @@ static void replay_buffer_start_capture(struct ffmpeg_muxer *stream)
 			     pushed_frames, last_key_frame_index, num_packets);
 		}
 		waiting_for_frame = true;
-		da_free(stream->mux_packets);
+		replay_packets_free(&stream->replay_snapshot);
 		return;
 	}
 
@@ -2084,6 +2104,13 @@ static void replay_buffer_start_capture(struct ffmpeg_muxer *stream)
 	stream->mux_thread_joinable = pthread_create(&stream->mux_thread, NULL,
 						     replay_buffer_mux_thread,
 						     stream) == 0;
+	if (!stream->mux_thread_joinable) {
+		replay_packets_free(&stream->replay_snapshot);
+		os_atomic_set_bool(&stream->capturing_replay, false);
+		os_atomic_set_bool(&stream->muxing, false);
+		warn("Failed to create muxer thread");
+		return;
+	}
 	info("Replay started [timestamp: (%" PRIu64
 	     ")]. video offset: (%" PRIu64 ")",
 	     (os_gettime_ns() / 1000LL), stream->video_offset);
@@ -2110,18 +2137,21 @@ static void replay_buffer_data(void *data, struct encoder_packet *packet)
 		}
 	}
 
-	obs_encoder_packet_ref(&pkt, packet);
-	replay_buffer_purge(stream, &pkt);
-
-	if (!stream->packets.size)
-		stream->cur_time = pkt.dts_usec;
-	stream->cur_size += pkt.size;
+	replay_buffer_purge(stream, packet);
+	if (!stream->replay_history.size)
+		stream->cur_time = packet->dts_usec;
+	stream->cur_size += packet->size;
 
 	if (stream->stream_start_time == 0) {
 		stream->stream_start_time = os_get_epoch_time();
 	}
 
-	deque_push_back(&stream->packets, packet, sizeof(*packet));
+	size_t prefix = packet->size;
+	if (stream->compact_h264 && packet->type == OBS_ENCODER_VIDEO)
+		prefix = replay_prefix_size(packet->data, packet->size);
+	struct replay_packet stored;
+	replay_packet_copy(&stored, packet, prefix, packet->size);
+	deque_push_back(&stream->replay_history, &stored, sizeof(stored));
 
 	if (packet->type == OBS_ENCODER_VIDEO) {
 		if (packet->keyframe)
@@ -2154,7 +2184,7 @@ static void replay_buffer_data(void *data, struct encoder_packet *packet)
 
 			pthread_mutex_lock(&stream->replay_packets_mutex);
 			deque_push_back(&stream->replay_pending_packets,
-					    packet, sizeof(*packet));
+					    &pkt, sizeof(pkt));
 
 			pthread_mutex_unlock(&stream->replay_packets_mutex);
 		}

@@ -11,6 +11,7 @@
 #include <vector>
 #include "cursor-capture.h"
 #include "../../obs-studio/plugins/obs-ffmpeg/replay-tail.h"
+#include "../../obs-studio/plugins/obs-ffmpeg/replay-packet.h"
 #include "../../obs-studio/plugins/obs-x264/capture-threads.h"
 
 namespace {
@@ -143,8 +144,18 @@ void TestSoftwareThreads() {
   const auto threads = [](int cores, int height, int num, int den = 1,
                           const char* preset = "veryfast", const char* tune = "",
                           const char* opts = "", bool capture = true) {
-    return capture_frame_threads(capture, cores, 1920, height, num, den, preset, tune, opts);
+    return capture_thread_limits_for(capture, cores, 1920, height, num, den, preset, tune, opts).frames;
   };
+  const auto compact = [](int cores, int width, int height, int fps, const char* opts = "") {
+    return capture_thread_limits_for(true, cores, width, height, fps, 1, "veryfast", "", opts).short_queue;
+  };
+  CHECK(compact(2, 1280, 720, 30));
+  CHECK(compact(4, 854, 480, 24));
+  CHECK(!compact(1, 1280, 720, 30));
+  CHECK(!compact(4, 1280, 720, 60));
+  CHECK(!compact(4, 1920, 1080, 30));
+  CHECK(!compact(4, 1280, 720, 30, "sync-lookahead=4"));
+  CHECK(!capture_thread_limits_for(false, 8, 1280, 720, 30, 1, "veryfast", "", "").short_queue);
   CHECK(threads(32, 1080, 60) == 8);
   CHECK(threads(32, 1080, 60000, 1001) == 8);
   CHECK(threads(16, 720, 60) == 6);
@@ -157,6 +168,40 @@ void TestSoftwareThreads() {
   CHECK(threads(32, 1080, 60, 1, "veryfast", "zerolatency") == 0);
   CHECK(threads(32, 1080, 60, 1, "veryfast", "", "threads=15") == 0);
   CHECK(threads(32, 1080, 60, 1, "veryfast", "", "", false) == 0);
+}
+
+void TestReplayPadding() {
+  CHECK(replay_prefix_size(nullptr, 2048) == 2048);
+  for (size_t prefix : {1u, 64u, 4096u, 4097u}) {
+    for (size_t run : {0u, 1023u, 1024u, 65536u}) {
+      const size_t size = prefix + run + 1;
+      std::vector<uint8_t> bytes(size, 0xff);
+      bytes[0] = 1;
+      bytes.back() = 0x80;
+      CHECK(replay_prefix_size(bytes.data(), size) == size);
+      bytes[prefix - 1] = 0x0c;
+      const size_t saved = replay_prefix_size(bytes.data(), size);
+      CHECK(saved == ((prefix <= 4096 && run >= 1024) ? prefix : size));
+      if (saved == size) continue;
+      encoder_packet source = {};
+      source.type = OBS_ENCODER_VIDEO;
+      source.pts = 25;
+      source.size = size;
+      source.data = bytes.data();
+      replay_packet history{}, snapshot{};
+      replay_packet_copy(&history, &source, saved, size);
+      replay_packet_copy(&snapshot, &history.packet, history.packet.size, history.full_size);
+      replay_packet_release(&history);
+      CHECK(source.size == size && source.data == bytes.data());
+      std::vector<uint8_t> scratch(size);
+      encoder_packet output{};
+      replay_restore_packet(&snapshot, &output, scratch.data());
+      CHECK(output.size == size && output.pts == 25 && scratch == bytes);
+      replay_packet_release(&snapshot);
+      bytes.back() = 0;
+      CHECK(replay_prefix_size(bytes.data(), size) == size);
+    }
+  }
 }
 
 void TestReplayTail() {
@@ -297,6 +342,7 @@ int main() {
   TestGameRecording();
   TestCursor();
   TestSoftwareThreads();
+  TestReplayPadding();
   TestReplayTail();
   TestRaw(256);
   TestRaw(128);

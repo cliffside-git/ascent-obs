@@ -2,6 +2,7 @@
 
 #include <obs-module.h>
 #include "replay-tail.h"
+#include "replay-packet.h"
 #include <obs-hotkey.h>
 #include <util/deque.h>
 #include <util/darray.h>
@@ -38,6 +39,7 @@ struct ffmpeg_muxer {
 	/* replay buffer */
 	int64_t save_ts;
 	bool drain_h264;
+	bool compact_h264;
 	struct replay_tail tail;
 	int64_t save_start_pts_usec;
 	struct dstr replay_path;
@@ -45,6 +47,8 @@ struct ffmpeg_muxer {
 	bool fully_armed;
 	pthread_mutex_t replay_packets_mutex;
 	struct deque replay_pending_packets;
+	struct deque replay_history;
+	replay_packets_t replay_snapshot;
 	volatile bool capturing_replay;
 
 	int keyframes;
@@ -68,10 +72,10 @@ struct ffmpeg_muxer {
 	uint64_t on_demand_split_timestamp_ms_epoch;
 	int64_t last_video_pts;
 
-	/* these are accessed both by replay buffer and by HLS */
+	/* The mux thread is shared by replay buffer and HLS. */
 	pthread_t mux_thread;
 	bool mux_thread_joinable;
-	struct deque packets;
+	struct deque packets; /* HLS only */
 
 	/* HLS only */
 	int keyint_sec;

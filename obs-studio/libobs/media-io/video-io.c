@@ -528,6 +528,51 @@ bool video_output_lock_frame(video_t *video, struct video_frame *frame,
 					      &reused);
 }
 
+static size_t next_frame_index(const video_t *video)
+{
+	if (video->available_frames == video->info.cache_size)
+		return video->last_added;
+	size_t next = video->last_added + 1;
+	return next == video->info.cache_size ? 0 : next;
+}
+
+static void set_frame_timing(struct cached_frame_info *cfi, int count,
+			     uint64_t timestamp)
+{
+	cfi->frame.timestamp = timestamp;
+	cfi->count = count;
+	cfi->skipped = 0;
+}
+
+static void publish_frame(video_t *video)
+{
+	video->available_frames--;
+	os_sem_post(video->update_semaphore);
+}
+
+bool video_output_try_repeat(video_t *video, int count, uint64_t timestamp,
+			     uint64_t epoch)
+{
+	if (!video || !epoch)
+		return false;
+
+	video = get_root(video);
+	pthread_mutex_lock(&video->data_mutex);
+	bool reused = false;
+	if (video->available_frames) {
+		const size_t next = next_frame_index(video);
+		struct cached_frame_info *cfi = &video->cache[next];
+		if (cfi->epoch == epoch) {
+			video->last_added = next;
+			set_frame_timing(cfi, count, timestamp);
+			publish_frame(video);
+			reused = true;
+		}
+	}
+	pthread_mutex_unlock(&video->data_mutex);
+	return reused;
+}
+
 bool video_output_lock_frame_cached(video_t *video, struct video_frame *frame,
 				    int count, uint64_t timestamp,
 				    uint64_t epoch, bool *reused)
@@ -548,11 +593,7 @@ bool video_output_lock_frame_cached(video_t *video, struct video_frame *frame,
 		locked = false;
 
 	} else {
-		if (video->available_frames != video->info.cache_size) {
-			if (++video->last_added == video->info.cache_size)
-				video->last_added = 0;
-		}
-
+		video->last_added = next_frame_index(video);
 		cfi = &video->cache[video->last_added];
 		/* Texture encoders never lock a CPU frame. Allocate each slot
 		 * on its first write, under the same lock as the ring indices. */
@@ -562,9 +603,7 @@ bool video_output_lock_frame_cached(video_t *video, struct video_frame *frame,
 					 video->info.height);
 		*reused = epoch && epoch == cfi->epoch;
 		cfi->epoch = epoch;
-		cfi->frame.timestamp = timestamp;
-		cfi->count = count;
-		cfi->skipped = 0;
+		set_frame_timing(cfi, count, timestamp);
 
 		memcpy(frame, &cfi->frame, sizeof(*frame));
 
@@ -585,8 +624,7 @@ void video_output_unlock_frame(video_t *video)
 
 	pthread_mutex_lock(&video->data_mutex);
 
-	video->available_frames--;
-	os_sem_post(video->update_semaphore);
+	publish_frame(video);
 
 	pthread_mutex_unlock(&video->data_mutex);
 }
