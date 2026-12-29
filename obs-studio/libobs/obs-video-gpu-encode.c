@@ -244,12 +244,13 @@ bool init_gpu_encoding(struct obs_core_video_mix *video)
 	video->gpu_encode_stop = false;
 	video->desktop_repeats = 0;
 	video->encode_textures = 0;
-	video->grow_encode_textures = os_atomic_load_bool(&video->desktop_replay);
-	/* Reserve space for the full queue, but start desktop replay with
-	 * only four textures. Grow before the queue runs dry. */
+	const bool game = os_atomic_load_bool(&video->game_recording);
+	video->grow_encode_textures = game || os_atomic_load_bool(&video->desktop_replay);
+	/* Reserve the full queue and grow before it runs dry. Give games
+	 * one additional texture of headroom for bursts. */
 	deque_reserve(&video->gpu_encoder_avail_queue,
 		      NUM_ENCODE_TEXTURES * sizeof(struct obs_tex_frame));
-	size_t initial = video->grow_encode_textures ? 4 : NUM_ENCODE_TEXTURES;
+	size_t initial = video->grow_encode_textures ? (game ? 5 : 4) : NUM_ENCODE_TEXTURES;
 	for (size_t i = 0; i < initial; i++) {
 		if (!obs_add_encode_texture(video))
 			return false;
@@ -285,6 +286,9 @@ void free_gpu_encoding(struct obs_core_video_mix *video)
 	if (os_atomic_load_bool(&video->desktop_replay))
 		blog(LOG_INFO, "Desktop replay: %zu encoder textures, %llu reused frames",
 		     video->encode_textures, (unsigned long long)video->desktop_repeats);
+	if (os_atomic_load_bool(&video->game_recording))
+		blog(LOG_INFO, "Game recording: %zu encoder textures", video->encode_textures);
+	os_atomic_set_bool(&video->game_recording, false);
 	os_atomic_set_bool(&video->desktop_replay, false);
 	if (video->gpu_encode_semaphore) {
 		os_sem_destroy(video->gpu_encode_semaphore);

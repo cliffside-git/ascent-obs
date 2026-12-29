@@ -481,9 +481,10 @@ static inline bool queue_frame(struct obs_core_video_mix *video,
 			       struct obs_vframe_info *vframe_info, uint64_t stamp)
 {
 	/* Keep the original ten-frame headroom for bursts without reserving
-	 * all of it on a lightly loaded desktop. Both locks are held here. */
+	 * all of it up front. Both locks are held here. */
+	const size_t spare = os_atomic_load_bool(&video->game_recording) ? 2 : 1;
 	if (video->grow_encode_textures &&
-	    video->gpu_encoder_avail_queue.size <= sizeof(struct obs_tex_frame) &&
+	    video->gpu_encoder_avail_queue.size <= spare * sizeof(struct obs_tex_frame) &&
 	    video->encode_textures < NUM_ENCODE_TEXTURES &&
 	    !obs_add_encode_texture(video)) {
 		video->grow_encode_textures = false;
@@ -629,9 +630,10 @@ static inline void render_video(struct obs_core_video_mix *video,
 				int cur_texture)
 {
 	uint64_t stamp = 0;
-	if (gpu_active && !raw_active && video->gpu_conversion &&
-	    os_atomic_load_bool(&video->desktop_replay) &&
-	    obs->video.mixes.num == 1) {
+	const bool single_gpu = gpu_active && !raw_active && video->gpu_conversion &&
+				obs->video.mixes.num == 1;
+	const bool batch_game = single_gpu && os_atomic_load_bool(&video->game_recording);
+	if (single_gpu && os_atomic_load_bool(&video->desktop_replay)) {
 		pthread_mutex_lock(&obs->data.draw_callbacks_mutex);
 		bool callbacks = obs->data.draw_callbacks.num ||
 				 obs->data.rendered_callbacks.num;
@@ -666,10 +668,9 @@ static inline void render_video(struct obs_core_video_mix *video,
 			copy_surfaces = &video->copy_surfaces_encode[cur_texture];
 			channel_count = 1;
 #endif
-			/* The single DXGI desktop and its color conversion use
-			 * the same immediate context. Submit them together at
-			 * the flush just before sharing with the encoder. */
-			if (!stamp)
+			/* Submit rendering and conversion together on the same
+			 * context. Still flush before sharing every game frame. */
+			if (!stamp && !batch_game)
 				gs_flush();
 		}
 

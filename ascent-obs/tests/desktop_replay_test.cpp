@@ -7,6 +7,8 @@
 #include <initializer_list>
 
 #include "obs_control/settings.h"
+#include "obs_control/picture_probe.h"
+#include <vector>
 #include "cursor-capture.h"
 #include "../../obs-studio/plugins/obs-ffmpeg/replay-tail.h"
 
@@ -27,7 +29,7 @@ void TestPreset() {
     obs_data_set_string(encoder, "id", id);
     if (preset) obs_data_set_string(encoder, "preset", preset);
     if (!desktop) obs_data_set_bool(encoder, "desktop_replay", true);
-    settings::ApplyDesktopReplayPreset(start, encoder);
+    settings::ApplyCaptureOptimizations(start, encoder);
     CHECK(obs_data_get_bool(encoder, "desktop_replay") == desktop);
     CHECK(strcmp(obs_data_get_string(encoder, "preset"), expected) == 0);
   };
@@ -65,6 +67,77 @@ void TestPreset() {
   check("av1_texture_amf", "");
 }
 
+void TestGameRecording() {
+  OBSDataAutoRelease start = obs_data_create_from_json(
+      R"({"sources":{"game":{"process_id":99},"monitor":{"enable":true}}})");
+  OBSDataAutoRelease scene = obs_data_get_obj(start, "sources");
+  OBSDataAutoRelease game = obs_data_get_obj(scene, "game");
+  OBSDataAutoRelease monitor = obs_data_get_obj(scene, "monitor");
+  OBSDataAutoRelease encoder = obs_data_create();
+  obs_data_set_string(encoder, "id", "av1_texture_amf");
+  const auto check = [&](int type, bool expected) {
+    obs_data_unset_user_value(encoder, "preset");
+    obs_data_set_int(start, "recorder_type", type);
+    obs_data_set_bool(encoder, "desktop_replay", true);
+    obs_data_set_bool(encoder, "game_recording", true);
+    settings::ApplyCaptureOptimizations(start, encoder);
+    CHECK(obs_data_get_bool(encoder, "game_recording") == expected);
+    CHECK(!obs_data_get_bool(encoder, "desktop_replay"));
+    CHECK(strcmp(obs_data_get_string(encoder, "preset"), expected ? "balanced" : "") == 0);
+  };
+  check(1, true);
+  obs_data_set_string(game, "hook_flavor", "obs");
+  check(1, true);
+  check(2, true);
+  CHECK(strcmp(obs_data_get_string(game, "hook_flavor"), "obs") == 0);
+  check(3, false);
+  obs_data_set_bool(monitor, "force", true);
+  check(2, false);
+  obs_data_set_bool(monitor, "force", false);
+  obs_data_set_int(game, "process_id", 0);
+  check(1, false);
+  obs_data_set_int(game, "process_id", 99);
+  for (auto id : {"h264_texture_amf", "jim_av1_nvenc", "obs_qsv11_av1", "obs_x264"}) {
+    obs_data_set_string(encoder, "id", id);
+    settings::ApplyCaptureOptimizations(start, encoder);
+    CHECK(!obs_data_has_user_value(encoder, "preset"));
+  }
+  obs_data_set_string(encoder, "id", "av1_texture_amf");
+  obs_data_set_string(encoder, "preset", "quality");
+  settings::ApplyCaptureOptimizations(start, encoder);
+  CHECK(strcmp(obs_data_get_string(encoder, "preset"), "quality") == 0);
+}
+
+void TestPicture() {
+  obs_enter_graphics();
+  constexpr uint32_t side = 256;
+  std::vector<uint32_t> pixels(side * side, 0xff000000);
+  const auto check = [&](uint32_t limit, uint32_t expected) {
+    const auto* data = reinterpret_cast<const uint8_t*>(pixels.data());
+    auto texture = gs_texture_create(side, side, GS_RGBA, 1, &data, 0);
+    CHECK(texture != nullptr);
+    if (!texture) return;
+    uint32_t count = 9999;
+    CHECK(obs_control::ProbePicture(texture, limit, count));
+    CHECK(count == expected);
+    gs_texture_destroy(texture);
+  };
+  check(1, 0);
+  check(500, 0);
+  // Only the last column or right edge contains color.
+  pixels.back() |= 1;
+  check(1, 1);
+  check(500, 1);
+  for (uint32_t i = 0; i < 500; ++i)
+    pixels[(i / 2) * side + side - 1 - (i % 2)] |= 1;
+  check(500, 500);
+  for (uint32_t i = 0; i < 500; ++i)
+    pixels[(110 + i / 32) * side + 110 + (i % 32)] |= 1;
+  check(1, 1);
+  check(500, 500);
+  obs_leave_graphics();
+}
+
 void TestReplayTail() {
   replay_tail tail = {};
   replay_tail_video(&tail, 0, 1, true);
@@ -81,6 +154,14 @@ void TestReplayTail() {
   CHECK(replay_tail_ready(&tail, 1, 108, 9));
   CHECK(!replay_tail_ready(&tail, 108, 108, 10));
   CHECK(replay_tail_ready(&tail, 108, 109, 200000010));
+  // A normal file stop checks the previous packets before writing the next.
+  replay_tail_video(&tail, 0, 1, true);
+  replay_tail_video(&tail, 4, 1, false);
+  for (int i = 1; i <= 3; ++i) {
+    CHECK(!replay_tail_ready(&tail, 105, 105 + i, 12 + i));
+    replay_tail_video(&tail, i, 1, false);
+  }
+  CHECK(replay_tail_ready(&tail, 105, 109, 16));
   replay_tail_video(&tail, 1001, 1001, true);
   CHECK(replay_tail_ready(&tail, 111, 111, 200000011));
 }
@@ -133,6 +214,15 @@ void White(void*, uint32_t, uint32_t) {
   gs_clear(GS_CLEAR_COLOR, &color, 1, 0);
 }
 
+void CheckRenderedScene(void* data) {
+  auto& frames = *static_cast<std::atomic<int>*>(data);
+  if (frames.load() != 0) return;
+  auto texture = obs_get_main_texture();
+  uint32_t count = 0;
+  if (texture && obs_control::ProbePicture(texture, 500, count) && count == 500)
+    ++frames;
+}
+
 void TestRaw(uint32_t size) {
   obs_video_info v = {};
   v.graphics_module = "libobs-d3d11";
@@ -148,8 +238,11 @@ void TestRaw(uint32_t size) {
   const bool ready = obs_reset_video(&v) == OBS_VIDEO_SUCCESS;
   CHECK(ready);
   if (!ready) return;
+  TestPicture();
 
+  std::atomic<int> checked{0};
   obs_add_main_render_callback(White, nullptr);
+  obs_add_main_rendered_callback(CheckRenderedScene, &checked);
   for (int i = 0; i < 2; ++i) {
     Frames frames{size};
     obs_add_raw_video_callback(nullptr, RawFrame, &frames);
@@ -159,13 +252,16 @@ void TestRaw(uint32_t size) {
     CHECK(frames.bad == 0);
     Sleep(100);
   }
+  obs_remove_main_rendered_callback(CheckRenderedScene, &checked);
   obs_remove_main_render_callback(White, nullptr);
+  CHECK(checked == 1);
 }
 }  // namespace
 
 int main() {
   if (!obs_startup("en-US", nullptr, nullptr)) return 1;
   TestPreset();
+  TestGameRecording();
   TestCursor();
   TestReplayTail();
   TestRaw(256);

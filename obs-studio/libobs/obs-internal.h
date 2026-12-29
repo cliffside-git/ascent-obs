@@ -310,6 +310,7 @@ struct obs_core_video_mix {
 	struct deque gpu_encoder_queue;
 	struct deque gpu_encoder_avail_queue;
 	volatile bool desktop_replay;
+	volatile bool game_recording;
 	size_t encode_textures;
 	bool grow_encode_textures;
 	struct matrix4 desktop_transform;

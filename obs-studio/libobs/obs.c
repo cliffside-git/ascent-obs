@@ -3287,9 +3287,13 @@ bool start_gpu_encode(obs_encoder_t *encoder)
 		os_atomic_set_bool(&video->desktop_replay,
 				   obs_data_get_bool(encoder->context.settings,
 						     "desktop_replay"));
+		os_atomic_set_bool(&video->game_recording,
+				   obs_data_get_bool(encoder->context.settings,
+						     "game_recording"));
 		success = init_gpu_encoding(video);
 	} else {
 		os_atomic_set_bool(&video->desktop_replay, false);
+		os_atomic_set_bool(&video->game_recording, false);
 	}
 	if (success)
 		da_push_back(video->gpu_encoders, &encoder);

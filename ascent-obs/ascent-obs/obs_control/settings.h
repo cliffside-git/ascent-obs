@@ -49,7 +49,7 @@ extern const char kCustomParameters[];
 
 void SetDefaultAudio(OBSData& audio_settings);
 void SetDefaultVideo(OBSData& video_settings);
-void ApplyDesktopReplayPreset(obs_data_t* start, obs_data_t* encoder);
+void ApplyCaptureOptimizations(obs_data_t* start, obs_data_t* encoder);
 void SetDefaultVideoEncoder(OBSData& video_settings);
 void SetCustomEncoderParameters(OBSData& video_settings,
                                 OBSData& custom_parameters);

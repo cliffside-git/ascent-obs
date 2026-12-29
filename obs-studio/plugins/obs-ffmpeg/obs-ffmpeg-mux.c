@@ -584,6 +584,24 @@ static inline void update_encoder_settings(struct ffmpeg_muxer *stream,
 	}
 }
 
+static void init_recording_tail(struct ffmpeg_muxer *stream)
+{
+	obs_encoder_t *video = obs_output_get_video_encoder(stream->output);
+	obs_data_t *settings = video ? obs_encoder_get_settings(video) : NULL;
+	stream->drain_amf_h264 = settings &&
+		(obs_data_get_bool(settings, "desktop_replay") ||
+		 obs_data_get_bool(settings, "game_recording")) &&
+		!strcmp(obs_encoder_get_id(video), "h264_texture_amf");
+	obs_data_release(settings);
+	memset(&stream->tail, 0, sizeof(stream->tail));
+}
+
+static void track_file_packet(struct ffmpeg_muxer *stream, const struct encoder_packet *packet)
+{
+	if (stream->drain_amf_h264 && packet->type == OBS_ENCODER_VIDEO)
+		replay_tail_video(&stream->tail, packet->pts, packet->timebase_num, packet->keyframe);
+}
+
 static inline bool ffmpeg_mux_start_internal(struct ffmpeg_muxer *stream,
 					     obs_data_t *settings,
 					     bool full_video)
@@ -667,6 +685,9 @@ static inline bool ffmpeg_mux_start_internal(struct ffmpeg_muxer *stream,
 		warn("Failed to start full video process");
 		return false;
 	}
+
+	if (!stream->is_network && !full_video)
+		init_recording_tail(stream);
 
 	/* write headers and start capture */
 	os_atomic_set_bool(&stream->active, true);
@@ -1211,7 +1232,11 @@ static void ffmpeg_mux_data(void *data, struct encoder_packet *packet)
 	}
 
 	if (stopping(stream)) {
-		if (packet->sys_dts_usec >= stream->stop_ts) {
+		/* Finish pictures preceding a reference frame already written.
+		 * Preserve immediate force-stop and the normal DTS cutoff. */
+		if (packet->sys_dts_usec >= stream->stop_ts &&
+		    (!stream->drain_amf_h264 || stream->stop_ts <= 1 ||
+		     replay_tail_ready(&stream->tail, stream->stop_ts, packet->sys_dts_usec, os_gettime_ns()))) {
 			deactivate(stream, 0);
 			return;
 		}
@@ -1221,6 +1246,7 @@ static void ffmpeg_mux_data(void *data, struct encoder_packet *packet)
 		for (size_t i = 0; i < stream->mux_packets.num; i++) {
 			struct encoder_packet *pkt =
 				&stream->mux_packets.array[i];
+			track_file_packet(stream, pkt);
 			ts_offset_update(stream, pkt);
 			write_packet(stream, pkt);
 			obs_encoder_packet_release(pkt);
@@ -1230,6 +1256,7 @@ static void ffmpeg_mux_data(void *data, struct encoder_packet *packet)
 		os_atomic_set_bool(&stream->manual_split, false);
 	}
 
+	track_file_packet(stream, packet);
 	// save last pusth pts video frame
 	if (packet->type == OBS_ENCODER_VIDEO) {
 		stream->last_video_pts = packet->sys_pts_usec;
@@ -1539,13 +1566,7 @@ static bool replay_buffer_start(void *data)
 		return false;
 
 	obs_data_t *s = obs_output_get_settings(stream->output);
-	obs_encoder_t *video = obs_output_get_video_encoder(stream->output);
-	obs_data_t *settings = video ? obs_encoder_get_settings(video) : NULL;
-	stream->desktop_h264 = settings &&
-		obs_data_get_bool(settings, "desktop_replay") &&
-		!strcmp(obs_encoder_get_id(video), "h264_texture_amf");
-	obs_data_release(settings);
-	memset(&stream->tail, 0, sizeof(stream->tail));
+	init_recording_tail(stream);
 
 	stream->max_time = obs_data_get_int(s, "max_time_sec") * 1000000LL;
 	stream->max_size = obs_data_get_int(s, "max_size_mb") * (1024 * 1024);
@@ -2104,7 +2125,7 @@ static void replay_buffer_data(void *data, struct encoder_packet *packet)
 	if (packet->type == OBS_ENCODER_VIDEO) {
 		if (packet->keyframe)
 			stream->keyframes++;
-		if (stream->desktop_h264)
+		if (stream->drain_amf_h264)
 			replay_tail_video(&stream->tail, packet->pts,
 					  packet->timebase_num, packet->keyframe);
 	}
@@ -2139,7 +2160,7 @@ static void replay_buffer_data(void *data, struct encoder_packet *packet)
 	}
 
 	bool ready = stream->save_ts && packet->sys_pts_usec >= stream->save_ts;
-	if (stream->desktop_h264 && stream->save_ts)
+	if (stream->drain_amf_h264 && stream->save_ts)
 		ready = replay_tail_ready(&stream->tail, stream->save_ts,
 					  packet->sys_pts_usec, os_gettime_ns());
 	if (force_stop_capture_replay(stream, packet) || ready) {

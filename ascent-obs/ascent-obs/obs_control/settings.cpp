@@ -108,18 +108,29 @@ void settings::SetDefaultVideo(OBSData& video_settings) {
 }
 
 //------------------------------------------------------------------------------
-// Continuous desktop replay shares the GPU with whatever the player opens.
-// Leave games (including monitor fallbacks) and explicit presets alone.
-void settings::ApplyDesktopReplayPreset(obs_data_t* start, obs_data_t* encoder) {
+void settings::ApplyCaptureOptimizations(obs_data_t* start, obs_data_t* encoder) {
   using namespace libascentobs;
   if (!encoder) return;
   obs_data_unset_user_value(encoder, "desktop_replay");
-  if (obs_data_get_int(start, protocol::kTypeField) !=
-      protocol::commands::recorderType::REPLAY) {
-    return;
-  }
+  obs_data_unset_user_value(encoder, "game_recording");
+  const auto type = obs_data_get_int(start, protocol::kTypeField);
   OBSDataAutoRelease scene = obs_data_get_obj(start, kSettingsScene);
   OBSDataAutoRelease monitor = obs_data_get_obj(scene, kSettingsSourceMonitor);
+  OBSDataAutoRelease game = obs_data_get_obj(scene, kSettingsSourceGame);
+  // Game capture uses the same encoder queue for either hook flavor.
+  // Game frames are always rendered, even when the scene looks static.
+  if ((type == protocol::commands::recorderType::VIDEO ||
+       type == protocol::commands::recorderType::REPLAY) &&
+      obs_data_get_int(game, "process_id") > 0 && !obs_data_get_bool(monitor, "force")) {
+    obs_data_set_bool(encoder, "game_recording", true);
+    // Reduce AV1 encode time on AMD. Respect explicit quality choices.
+    if (!obs_data_has_user_value(encoder, "preset") &&
+        !strcmp(obs_data_get_string(encoder, "id"), "av1_texture_amf")) {
+      obs_data_set_string(encoder, "preset", "balanced");
+    }
+    return;
+  }
+  if (type != protocol::commands::recorderType::REPLAY) return;
   if (!obs_data_get_bool(monitor, "enable") ||
       !obs_data_get_bool(monitor, "force") ||
       obs_data_get_bool(monitor, kSettingsMonitorBrbWhenUnfocused) ||

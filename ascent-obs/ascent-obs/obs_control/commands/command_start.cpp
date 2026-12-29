@@ -95,7 +95,7 @@ bool obs_control::CommandStart::InitializeOBS(OBSData& data, OBSData& error_resu
     return false;
   }
 
-  settings::ApplyDesktopReplayPreset(data, video_encoder);
+  settings::ApplyCaptureOptimizations(data, video_encoder);
   if (!__super::obs_->InitVideoEncoder(video_encoder,
                                        video_extra_options,
                                        error_result)) {
