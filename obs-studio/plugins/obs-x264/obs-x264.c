@@ -31,6 +31,10 @@
 #include <x264.h>
 #include "capture-threads.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #define do_log_enc(level, encoder, format, ...)     \
 	blog(level, "[x264 encoder: '%s'] " format, \
 	     obs_encoder_get_name(encoder), ##__VA_ARGS__)
@@ -583,9 +587,24 @@ static void log_custom_options(struct obs_x264 *obsx264,
 	bfree(settings_string);
 }
 
-/* x264 auto threading can hold dozens of full frames on high-core
- * machines. Keep the default preset and its lookahead, but limit the
- * number of simultaneous frames for ordinary real-time captures. */
+static int capture_processor_count(void)
+{
+	const int cores = os_get_logical_cores();
+#ifdef _WIN32
+	/* A launcher can restrict just the recorder to a subset of the CPU. */
+	DWORD_PTR allowed, system_mask;
+	if (GetProcessAffinityMask(GetCurrentProcess(), &allowed, &system_mask) &&
+	    allowed && allowed != system_mask) {
+		int available = 0;
+		for (; allowed; allowed &= allowed - 1)
+			++available;
+		if (available < cores)
+			return available;
+	}
+#endif
+	return cores;
+}
+
 static void limit_capture_threads(struct obs_x264 *obsx264, obs_data_t *settings,
 				  const char *preset, const char *tune)
 {
@@ -593,10 +612,16 @@ static void limit_capture_threads(struct obs_x264 *obsx264, obs_data_t *settings
 	if (p->i_threads != X264_THREADS_AUTO || p->b_sliced_threads)
 		return;
 
-	const bool capture = obs_data_get_bool(settings, "desktop_replay") ||
-			     obs_data_get_bool(settings, "game_recording");
+	enum capture_thread_source source = CAPTURE_THREADS_OFF;
+	if (obs_data_get_bool(settings, "game_recording"))
+		source = CAPTURE_THREADS_GAME;
+	else if (obs_data_get_bool(settings, "desktop_replay"))
+		source = CAPTURE_THREADS_DESKTOP;
+	else
+		return;
+
 	const struct capture_thread_limits limits = capture_thread_limits_for(
-		capture, os_get_logical_cores(), p->i_width, p->i_height,
+		source, capture_processor_count(), p->i_width, p->i_height,
 		p->i_fps_num, p->i_fps_den, preset, tune,
 		obs_data_get_string(settings, "x264opts"));
 	if (limits.frames) {

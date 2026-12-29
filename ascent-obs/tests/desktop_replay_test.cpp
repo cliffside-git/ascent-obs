@@ -144,10 +144,11 @@ void TestSoftwareThreads() {
   const auto threads = [](int cores, int height, int num, int den = 1,
                           const char* preset = "veryfast", const char* tune = "",
                           const char* opts = "", bool capture = true) {
-    return capture_thread_limits_for(capture, cores, 1920, height, num, den, preset, tune, opts).frames;
+    return capture_thread_limits_for(capture ? CAPTURE_THREADS_GAME : CAPTURE_THREADS_OFF,
+                                     cores, 1920, height, num, den, preset, tune, opts).frames;
   };
   const auto compact = [](int cores, int width, int height, int fps, const char* opts = "") {
-    return capture_thread_limits_for(true, cores, width, height, fps, 1, "veryfast", "", opts).short_queue;
+    return capture_thread_limits_for(CAPTURE_THREADS_DESKTOP, cores, width, height, fps, 1, "veryfast", "", opts).short_queue;
   };
   CHECK(compact(2, 1280, 720, 30));
   CHECK(compact(4, 854, 480, 24));
@@ -155,12 +156,52 @@ void TestSoftwareThreads() {
   CHECK(!compact(4, 1280, 720, 60));
   CHECK(!compact(4, 1920, 1080, 30));
   CHECK(!compact(4, 1280, 720, 30, "sync-lookahead=4"));
-  CHECK(!capture_thread_limits_for(false, 8, 1280, 720, 30, 1, "veryfast", "", "").short_queue);
+  CHECK(!capture_thread_limits_for(CAPTURE_THREADS_OFF, 8, 1280, 720, 30, 1, "veryfast", "", "").short_queue);
   CHECK(threads(32, 1080, 60) == 8);
   CHECK(threads(32, 1080, 60000, 1001) == 8);
   CHECK(threads(16, 720, 60) == 6);
   CHECK(threads(16, 1080, 30000, 1001) == 6);
   CHECK(threads(8, 720, 60) == 0);
+  CHECK(threads(6, 1080, 60) == 0);
+  CHECK(threads(8, 1080, 60) == 0);
+  CHECK(threads(5, 1080, 60) == 0);
+  CHECK(threads(4, 1080, 60) == 0);
+  CHECK(threads(4, 1080, 30000, 1001) == 0);
+  CHECK(threads(4, 1080, 31) == 0);
+  const auto desktop720 = [](int cores, int fps) {
+    return capture_thread_limits_for(CAPTURE_THREADS_DESKTOP, cores, 1280, 720, fps, 1, "veryfast", "", "").frames;
+  };
+  for (int count : {0, 1, 2, 3}) {
+    CHECK(desktop720(count, 30) == 0);
+    CHECK(desktop720(count, 60) == 0);
+  }
+  const auto game = [](int cores, int fps) {
+    return capture_thread_limits_for(CAPTURE_THREADS_GAME, cores, 1280, 720, fps, 1, "veryfast", "", "").frames;
+  };
+  CHECK(game(2, 30) == 0);
+  CHECK(game(4, 30) == 0);
+  CHECK(game(4, 31) == 0);
+  CHECK(game(4, 60) == 0);
+  CHECK(game(5, 60) == 0);
+  CHECK(game(6, 60) == 0);
+  CHECK(game(8, 60) == 0);
+  CHECK(game(8, 30) == 0);
+  CHECK(game(9, 60) == 6);
+  CHECK(game(16, 30) == 6);
+  CHECK(capture_thread_limits_for(CAPTURE_THREADS_DESKTOP, 4, 1920, 1080,
+                                  30000, 1001, "veryfast", "", "").frames == 4);
+  CHECK(capture_thread_limits_for(CAPTURE_THREADS_DESKTOP, 8, 1920, 1080,
+                                  60, 1, "veryfast", "", "").frames == 8);
+  CHECK(desktop720(4, 60) == 4);
+  CHECK(desktop720(5, 60) == 4);
+  CHECK(desktop720(6, 60) == 6);
+  CHECK(desktop720(8, 60) == 6);
+  CHECK(desktop720(8, 30) == 4);
+  CHECK(desktop720(32, 30) == 4);
+  CHECK(desktop720(32, 60) == 6);
+  CHECK(desktop720(4, 61) == 0);
+  CHECK(!capture_thread_limits_for(CAPTURE_THREADS_DESKTOP, 4, 1280, 720, 60, 1, "veryfast", "", "threads=3").frames);
+  CHECK(!capture_thread_limits_for(CAPTURE_THREADS_OFF, 4, 1280, 720, 60, 1, "veryfast", "", "").frames);
   CHECK(threads(32, 1080, 120) == 0);
   CHECK(threads(32, 1440, 60) == 0);
   CHECK(threads(32, 1080, 60, 0) == 0);
