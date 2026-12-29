@@ -83,6 +83,154 @@ static inline uint64_t hook_share_frame_interval(uint64_t current,
 	return own && (!current || current > own) ? own : 0;
 }
 
+// ASCENT_EDIT_START: OBS hook sharing (interval every tick)
+/* The hook keeps one interval for every app reading it, and the last writer
+ * wins: upstream OBS writes its own about every 2 s, a slower one when it
+ * records at a lower rate or limits its capture rate. Each video tick we put
+ * ours back (game-capture.c lower_shared_frame_interval); these say what a
+ * write was, for the log. */
+enum hook_share_interval_write {
+	/* as fast as ours or faster, or we have none yet: leave it */
+	HOOK_SHARE_INTERVAL_KEEP,
+	/* none set yet: ours, not a correction */
+	HOOK_SHARE_INTERVAL_FIRST,
+	/* still the one we wrote, and our own got shorter: not a correction */
+	HOOK_SHARE_INTERVAL_OWN_CHANGE,
+	/* someone else wrote a slower one: ours again, counted */
+	HOOK_SHARE_INTERVAL_CORRECT,
+};
+
+/* `current`: hook_info's interval now. `own`: ours. `last_written`: what we
+ * last wrote there (0: nothing yet). */
+static inline enum hook_share_interval_write
+hook_share_interval_decide(uint64_t current, uint64_t own,
+			   uint64_t last_written)
+{
+	if (!hook_share_frame_interval(current, own))
+		return HOOK_SHARE_INTERVAL_KEEP;
+	if (!current)
+		return HOOK_SHARE_INTERVAL_FIRST;
+	if (current == last_written)
+		return HOOK_SHARE_INTERVAL_OWN_CHANGE;
+	return HOOK_SHARE_INTERVAL_CORRECT;
+}
+
+/* The capture-health checks (capture lost, takeover) run this often; the
+ * interval correction runs every tick, ahead of this gate (hook_share_tick). */
+#define HOOK_SHARE_CHECK_MS 250
+
+/* Whether the health checks run this tick; notes `now` when they do. */
+static inline bool hook_share_check_due(uint64_t *last_check_ts, uint64_t now)
+{
+	if (now - *last_check_ts < HOOK_SHARE_CHECK_MS)
+		return false;
+	*last_check_ts = now;
+	return true;
+}
+
+/* How often the log sums up the corrections, while there are new ones. */
+#define HOOK_SHARE_INTERVAL_REPORT_MS 30000
+
+/* Corrections in one capture (zeroed when the capture stops). */
+struct hook_share_interval_stats {
+	uint32_t total;
+	/* `total` when the last line was logged */
+	uint32_t reported;
+	/* when that line was logged */
+	uint64_t reported_ts;
+	/* the slowest interval replaced since that line */
+	uint64_t slowest;
+};
+
+/* Count one correction of `found`. True for the capture's first one, which
+ * the caller logs at once (and that counts as reported). */
+static inline bool
+hook_share_interval_note(struct hook_share_interval_stats *s, uint64_t found,
+			 uint64_t now)
+{
+	s->total++;
+	if (s->total == 1) {
+		s->reported = 1;
+		s->reported_ts = now;
+		s->slowest = 0;
+		return true;
+	}
+	if (found > s->slowest)
+		s->slowest = found;
+	return false;
+}
+
+/* Whether to log a summary now: corrections since the last line, and
+ * HOOK_SHARE_INTERVAL_REPORT_MS since it, or `flush` (the capture stops). */
+static inline bool
+hook_share_interval_report_due(const struct hook_share_interval_stats *s,
+			       uint64_t now, bool flush)
+{
+	if (s->total <= s->reported)
+		return false;
+	return flush || now - s->reported_ts >= HOOK_SHARE_INTERVAL_REPORT_MS;
+}
+
+/* After logging a summary. */
+static inline void
+hook_share_interval_reported(struct hook_share_interval_stats *s, uint64_t now)
+{
+	s->reported = s->total;
+	s->reported_ts = now;
+	s->slowest = 0;
+}
+
+/* Swaps *slot from `expected` to `wanted` only if it still holds `expected`;
+ * returns what it held. game-capture.c passes InterlockedCompareExchange64. */
+typedef uint64_t (*hook_share_swap_fn)(volatile uint64_t *slot,
+				       uint64_t wanted, uint64_t expected);
+
+/* One interval correction: read hook_info's interval at `slot`, write `own`
+ * if it is unset or slower, and count it. The other app may write between
+ * our read and our swap: then its value stays (the next tick decides again)
+ * and this returns KEEP. `*found`: the interval we replaced. `*first`: this
+ * was the capture's first correction, for the caller to log.
+ * `paused` (tabbed out): we take no pictures, so the other app keeps the rate
+ * it asked for, and the first call after resuming corrects. Every caller
+ * (each tick, and reset_frame_interval at init, takeover and every ~2 s)
+ * comes through here. Only an empty hook is still given ours: at 0 the hook
+ * copies every frame the game draws. */
+static inline enum hook_share_interval_write
+hook_share_interval_apply(volatile uint64_t *slot, uint64_t own,
+			  uint64_t *written,
+			  struct hook_share_interval_stats *stats, uint64_t now,
+			  bool paused, hook_share_swap_fn swap, uint64_t *found,
+			  bool *first)
+{
+	uint64_t current = *slot;
+	enum hook_share_interval_write write =
+		hook_share_interval_decide(current, own, *written);
+	*found = current;
+	*first = false;
+	if (write == HOOK_SHARE_INTERVAL_KEEP)
+		return write;
+	if (paused && write != HOOK_SHARE_INTERVAL_FIRST)
+		return HOOK_SHARE_INTERVAL_KEEP;
+	if (swap(slot, own, current) != current)
+		return HOOK_SHARE_INTERVAL_KEEP;
+	*written = own;
+	if (write == HOOK_SHARE_INTERVAL_CORRECT)
+		*first = hook_share_interval_note(stats, current, now);
+	return write;
+}
+
+/* One video tick of check_shared_capture, in its order: the interval
+ * correction (`correct`, which skips while paused: hook_share_interval_apply)
+ * every tick, then the 250 ms gate. Returns whether the capture-health checks
+ * run this tick. */
+static inline bool hook_share_tick(uint64_t *last_check_ts, uint64_t now,
+				   void (*correct)(void *ctx), void *ctx)
+{
+	correct(ctx);
+	return hook_share_check_due(last_check_ts, now);
+}
+// ASCENT_EDIT_END: OBS hook sharing (interval every tick)
+
 /* Whether stopping our capture signals the hook's stop event. */
 static inline bool hook_share_signals_stop(bool obs_flavor)
 {
