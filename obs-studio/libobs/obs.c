@@ -3203,15 +3203,12 @@ void start_raw_video(video_t *v, const struct video_scale_info *conversion,
 			obs_data_get_bool(capture_settings, "desktop_replay");
 		const bool wait = capture_settings &&
 			obs_data_get_bool(capture_settings, "wait_for_capture");
-		const bool game = capture_settings &&
-			obs_data_get_bool(capture_settings, "game_recording");
-		/* Publish capture policies before the graphics thread sees the
+		/* Publish both policies before the graphics thread sees the
 		 * first raw consumer. Never hold this across output_connect. */
 		pthread_mutex_lock(&obs->video.mixes_mutex);
 		long count = os_atomic_inc_long(&video->raw_active);
 		os_atomic_set_bool(&video->raw_desktop, desktop && count == 1);
 		video->wait_for_capture = wait && count == 1;
-		video->raw_game = game && wait && !desktop && count == 1;
 		pthread_mutex_unlock(&obs->video.mixes_mutex);
 	}
 	video_output_connect2(v, conversion, frame_rate_divisor, callback,

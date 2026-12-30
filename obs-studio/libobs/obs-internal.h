@@ -303,7 +303,6 @@ struct obs_core_video_mix {
 	volatile long raw_active;
 	volatile bool raw_desktop;
 	bool wait_for_capture;
-	bool raw_game;
 	uint64_t capture_deadline_ns;
 	/* These identifiers belong exclusively to the graphics thread. */
 	uint64_t raw_desktop_stamp;

@@ -10,7 +10,6 @@
 #include "obs_control/picture_probe.h"
 #include <vector>
 #include "cursor-capture.h"
-#include "../../obs-studio/libobs/util/windows/game-frame-timer.h"
 #include "../../obs-studio/plugins/obs-ffmpeg/replay-tail.h"
 #include "../../obs-studio/plugins/obs-ffmpeg/replay-packet.h"
 #include "../../obs-studio/plugins/obs-x264/capture-threads.h"
@@ -20,52 +19,6 @@ int failures = 0;
 #define CHECK(expr) do { if (!(expr)) { \
   printf("FAIL line %d: %s\n", __LINE__, #expr); ++failures; \
 } } while (0)
-
-void TestGameFrameTimer() {
-  const uint64_t tick = 1000000000ULL / 60;
-  CHECK(game_frame_timer_needed(true, false, tick));
-  CHECK(game_frame_timer_needed(true, false, 1001000000000ULL / 60000));
-  CHECK(!game_frame_timer_needed(false, false, tick));
-  CHECK(!game_frame_timer_needed(true, true, tick));
-  CHECK(!game_frame_timer_needed(true, false, tick * 2));
-  CHECK(!game_frame_timer_needed(true, false, tick / 2));
-
-  game_frame_timer timer = {};
-  CHECK(!game_frame_wait(&timer, 0));
-  const uint64_t fallback = os_gettime_ns() + 2000000;
-  game_frame_wait(&timer, fallback);
-  CHECK(os_gettime_ns() >= fallback);
-  for (int i = 0; i < 3; ++i) {
-    game_frame_timer_update(&timer, true);
-    const HANDLE handle = timer.handle;
-    win_version_info version = {};
-    get_win_ver(&version);
-    if (version.build < 22000) CHECK(handle == nullptr);
-    game_frame_timer_update(&timer, true);
-    CHECK(timer.requested && timer.handle == handle);
-    CHECK(!game_frame_wait(&timer, 0));
-    const uint64_t target = os_gettime_ns() + 5000000;
-    game_frame_wait(&timer, target);
-    CHECK(os_gettime_ns() >= target);
-    game_frame_timer_update(&timer, false);
-    CHECK(!timer.requested && timer.handle == nullptr);
-  }
-
-  // A timer without modify rights exercises the SetWaitableTimer failure
-  // path without changing process policy or leaking a handle.
-  HANDLE denied = CreateWaitableTimerExW(nullptr, nullptr, 0, SYNCHRONIZE);
-  CHECK(denied != nullptr);
-  if (denied) {
-    timer = {denied, true};
-    const uint64_t deadline = os_gettime_ns() + 10000000;
-    game_frame_wait(&timer, deadline);
-    CHECK(os_gettime_ns() >= deadline);
-    CHECK(timer.requested && timer.handle == nullptr);
-    game_frame_timer_update(&timer, true);
-    CHECK(timer.handle == nullptr);
-    game_frame_timer_update(&timer, false);
-  }
-}
 
 void TestPreset() {
   OBSDataAutoRelease start = obs_data_create_from_json(
@@ -478,7 +431,6 @@ void TestRaw(uint32_t size, video_format format) {
 
 int main() {
   if (!obs_startup("en-US", nullptr, nullptr)) return 1;
-  TestGameFrameTimer();
   TestPreset();
   TestGameRecording();
   TestStartupSettings();
