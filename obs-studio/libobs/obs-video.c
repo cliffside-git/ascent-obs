@@ -1088,17 +1088,15 @@ static inline void output_frame(struct obs_core_video_mix *video)
 	GS_DEBUG_MARKER_END();
 	profile_end(output_frame_render_video_name);
 
-	/* Submit this frame's copies before mapping the previous frame.
-	 * Otherwise some drivers defer work until after the CPU readback. */
-	profile_start(output_frame_gs_flush_name);
-	gs_flush();
-	profile_end(output_frame_gs_flush_name);
-
 	if (raw_active && !repeat_staged_frame(video, cur_texture, prev_texture)) {
 		profile_start(output_frame_download_frame_name);
 		frame_ready = download_frame(video, prev_texture, &frame);
 		profile_end(output_frame_download_frame_name);
 	}
+
+	profile_start(output_frame_gs_flush_name);
+	gs_flush();
+	profile_end(output_frame_gs_flush_name);
 
 	gs_leave_context();
 	profile_end(output_frame_gs_context_name);
