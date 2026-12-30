@@ -93,6 +93,12 @@ HOOK_PROFILE_SAME_OFFSET(UNUSED_use_scale);
 HOOK_PROFILE_SAME_OFFSET(force_shmem);
 HOOK_PROFILE_SAME_OFFSET(capture_overlay);
 #undef HOOK_PROFILE_SAME_OFFSET
+// ASCENT_EDIT_START: OBS hook sharing (interval every tick)
+/* The plugin swaps frame_interval with InterlockedCompareExchange64, which
+ * needs it 8-byte aligned; the section's view starts on a page. */
+HOOK_PROFILE_ASSERT(offsetof(struct obs_hook_info, frame_interval) % 8 == 0,
+		    frame_interval_is_8_byte_aligned);
+// ASCENT_EDIT_END: OBS hook sharing (interval every tick)
 
 static const struct hook_profile hook_profile_ascent = {
 	HOOK_FLAVOR_ASCENT,
