@@ -27,6 +27,9 @@
 #ifdef _WIN32
 #define WIN32_MEAN_AND_LEAN
 #include <windows.h>
+#include "util/windows/game-frame-timer.h"
+
+static THREAD_LOCAL struct game_frame_timer game_timer;
 #endif
 
 static uint64_t tick_sources(uint64_t cur_time, uint64_t last_time)
@@ -1024,7 +1027,12 @@ static inline void video_sleep(struct obs_core_video *video, uint64_t *p_time,
 	uint64_t t = cur_time + interval_ns;
 	int count;
 
-	if (os_sleepto_ns(t)) {
+#ifdef _WIN32
+	const bool waited = game_frame_wait(&game_timer, t);
+#else
+	const bool waited = os_sleepto_ns(t);
+#endif
+	if (waited) {
 		*p_time = t;
 		count = 1;
 	} else {
@@ -1311,7 +1319,18 @@ static inline void update_active_states(void)
 	pthread_mutex_lock(&obs->video.mixes_mutex);
 	for (size_t i = 0, num = obs->video.mixes.num; i < num; i++)
 		update_active_state(obs->video.mixes.array[i]);
+
+#ifdef _WIN32
+	const struct obs_core_video_mix *mix =
+		obs->video.mixes.num == 1 ? obs->video.mixes.array[0] : NULL;
+	bool needed = mix && game_frame_timer_needed(
+		mix->raw_game && mix->raw_was_active, mix->gpu_was_active,
+		obs->video.video_frame_interval_ns);
+#endif
 	pthread_mutex_unlock(&obs->video.mixes_mutex);
+#ifdef _WIN32
+	game_frame_timer_update(&game_timer, needed);
+#endif
 }
 
 static inline bool stop_requested(void)
@@ -1429,6 +1448,7 @@ void *obs_graphics_thread(void *param)
 		;
 
 #ifdef _WIN32
+	game_frame_timer_update(&game_timer, false);
 	uninit_winrt_state(&winrt);
 #endif
 
