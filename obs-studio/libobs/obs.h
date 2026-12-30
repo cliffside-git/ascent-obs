@@ -789,6 +789,9 @@ EXPORT void obs_render_main_texture_src_color_only(void);
  * is unavailable. */
 EXPORT gs_texture_t *obs_get_main_texture(void);
 
+/** Called by a capture source when it draws an acquired image, even a black one. */
+EXPORT void obs_capture_frame_drawn(void);
+
 /** Sets the master user volume */
 OBS_DEPRECATED EXPORT void obs_set_master_volume(float volume);
 

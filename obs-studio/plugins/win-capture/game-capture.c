@@ -197,6 +197,7 @@ struct game_capture {
 	bool showing;
 	bool active;
 	bool capturing;
+	bool shmem_frame_copied;
 	bool activate_hook;
 	bool process_is_64bit;
 	bool error_acquiring;
@@ -2566,6 +2567,7 @@ static void copy_shmem_tex(struct game_capture *gc)
 		}
 
 		gs_texture_unmap(gc->texture);
+		gc->shmem_frame_copied = true;
 	}
 
 	ReleaseMutex(mutex);
@@ -2619,6 +2621,7 @@ static inline bool init_shmem_capture(struct game_capture *gc)
 			gc->extra_texture = NULL;
 			gc->extra_texrender = extra_texrender;
 			gc->linear_sample = linear_sample;
+			gc->shmem_frame_copied = false;
 			gc->copy_texture = copy_shmem_tex;
 		} else {
 			gs_texture_destroy(texture);
@@ -3484,6 +3487,10 @@ static void game_capture_render(void *data, gs_effect_t *unused)
 		gs_blend_state_pop();
 		gs_enable_framebuffer_srgb(previous);
 	}
+
+	/* A shared memory surface exists before the hook writes frame one. */
+	if (!gc->copy_texture || gc->shmem_frame_copied)
+		obs_capture_frame_drawn();
 
 	if (gc->config.cursor && !gc->cursor_hidden) {
 		gs_effect_t *const default_effect =

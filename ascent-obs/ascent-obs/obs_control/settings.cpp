@@ -117,6 +117,21 @@ void settings::ApplyCaptureOptimizations(obs_data_t* start, obs_data_t* encoder)
   OBSDataAutoRelease scene = obs_data_get_obj(start, kSettingsScene);
   OBSDataAutoRelease monitor = obs_data_get_obj(scene, kSettingsSourceMonitor);
   OBSDataAutoRelease game = obs_data_get_obj(scene, kSettingsSourceGame);
+  // Only a single capture can vouch for the first image of the whole scene.
+  // Keep overlays, streaming, and unrelated encoder clients on normal timing.
+  obs_data_unset_user_value(encoder, "wait_for_capture");
+  const bool recording = type == protocol::commands::recorderType::VIDEO ||
+                         type == protocol::commands::recorderType::REPLAY;
+  const int targets = (obs_data_get_int(game, "process_id") > 0) +
+                      obs_data_get_bool(monitor, "enable") +
+                      obs_data_has_user_value(scene, kSettingsSourceWindowCapture);
+  if (recording && targets == 1 &&
+      !strcmp(obs_data_get_string(encoder, "id"), "obs_x264") &&
+      !obs_data_has_user_value(scene, kSettingsSourceTobii) &&
+      !obs_data_has_user_value(scene, kSettingsSourceAux) &&
+      !obs_data_has_user_value(scene, kSettingsSourceBRB))
+    obs_data_set_bool(encoder, "wait_for_capture", true);
+
   // Game capture uses the same encoder queue for either hook flavor.
   // Game frames are always rendered, even when the scene looks static.
   if ((type == protocol::commands::recorderType::VIDEO ||

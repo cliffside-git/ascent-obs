@@ -795,8 +795,6 @@ static int obs_init_video(struct obs_video_info *ovi)
 
 	if (pthread_mutex_init(&video->task_mutex, NULL) < 0)
 		return OBS_VIDEO_FAIL;
-	if (pthread_mutex_init(&video->mixes_mutex, NULL) < 0)
-		return OBS_VIDEO_FAIL;
 
 	if (!obs_view_add2(&obs->data.main_view, ovi))
 		return OBS_VIDEO_FAIL;
@@ -902,22 +900,26 @@ void obs_free_video_mix(struct obs_core_video_mix *video)
 
 static void obs_free_video(void)
 {
+	/* The audio thread can keep mixing across obs_reset_video. Publish
+	 * an empty list before releasing the lock, then tear down graphics
+	 * without blocking audio or leaving it a freed view to enumerate. */
+	DARRAY(struct obs_core_video_mix *) retired;
+	da_init(retired);
 	pthread_mutex_lock(&obs->video.mixes_mutex);
+	da_move(retired, obs->video.mixes);
+	obs->video.main_mix = NULL;
+	pthread_mutex_unlock(&obs->video.mixes_mutex);
+
 	size_t num_views = 0;
-	for (size_t i = 0; i < obs->video.mixes.num; i++) {
-		struct obs_core_video_mix *video = obs->video.mixes.array[i];
+	for (size_t i = 0; i < retired.num; i++) {
+		struct obs_core_video_mix *video = retired.array[i];
 		if (video && video->view)
 			num_views++;
 		obs_free_video_mix(video);
-		obs->video.mixes.array[i] = NULL;
 	}
 	if (num_views > 0)
 		blog(LOG_WARNING, "Number of remaining views: %ld", num_views);
-	pthread_mutex_unlock(&obs->video.mixes_mutex);
-
-	pthread_mutex_destroy(&obs->video.mixes_mutex);
-	pthread_mutex_init_value(&obs->video.mixes_mutex);
-	da_free(obs->video.mixes);
+	da_free(retired);
 
 	pthread_mutex_destroy(&obs->video.task_mutex);
 	pthread_mutex_init_value(&obs->video.task_mutex);
@@ -1274,6 +1276,7 @@ static bool obs_init(const char *locale, const char *module_config_path,
 	pthread_mutex_init_value(&obs->audio.monitoring_mutex);
 	pthread_mutex_init_value(&obs->audio.task_mutex);
 	pthread_mutex_init_value(&obs->video.task_mutex);
+	/* Shared by audio and video. Keep the same lock across video resets. */
 	pthread_mutex_init_value(&obs->video.mixes_mutex);
 
 	obs->name_store_owned = !store;
@@ -1487,6 +1490,7 @@ void obs_shutdown(void)
 	os_task_queue_destroy(obs->destruction_task_thread);
 	obs_free_hotkeys();
 	obs_free_graphics();
+	pthread_mutex_destroy(&obs->video.mixes_mutex);
 	proc_handler_destroy(obs->procs);
 	signal_handler_destroy(obs->signals);
 	obs->procs = NULL;
@@ -1869,7 +1873,7 @@ audio_t *obs_get_audio(void)
 
 video_t *obs_get_video(void)
 {
-	return obs->video.main_mix->video;
+	return obs->video.main_mix ? obs->video.main_mix->video : NULL;
 }
 
 obs_source_t *obs_get_output_source(uint32_t channel)
@@ -3191,12 +3195,21 @@ struct obs_core_video_mix *get_mix_for_video(video_t *v)
 void start_raw_video(video_t *v, const struct video_scale_info *conversion,
 		     uint32_t frame_rate_divisor,
 		     void (*callback)(void *param, struct video_data *frame),
-		     void *param, bool desktop)
+		     void *param, obs_data_t *capture_settings)
 {
 	struct obs_core_video_mix *video = get_mix_for_video(v);
 	if (video) {
+		const bool desktop = capture_settings &&
+			obs_data_get_bool(capture_settings, "desktop_replay");
+		const bool wait = capture_settings &&
+			obs_data_get_bool(capture_settings, "wait_for_capture");
+		/* Publish both policies before the graphics thread sees the
+		 * first raw consumer. Never hold this across output_connect. */
+		pthread_mutex_lock(&obs->video.mixes_mutex);
 		long count = os_atomic_inc_long(&video->raw_active);
 		os_atomic_set_bool(&video->raw_desktop, desktop && count == 1);
+		video->wait_for_capture = wait && count == 1;
+		pthread_mutex_unlock(&obs->video.mixes_mutex);
 	}
 	video_output_connect2(v, conversion, frame_rate_divisor, callback,
 			      param);
@@ -3226,7 +3239,7 @@ void obs_add_raw_video_callback2(
 {
 	struct obs_core_video_mix *video = obs->video.main_mix;
 	start_raw_video(video->video, conversion, frame_rate_divisor, callback,
-			param, false);
+			param, NULL);
 }
 
 void obs_remove_raw_video_callback(void (*callback)(void *param,

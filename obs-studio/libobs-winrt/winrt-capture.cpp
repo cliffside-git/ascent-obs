@@ -797,6 +797,7 @@ extern "C" EXPORT void winrt_capture_render(struct winrt_capture *capture)
 		for (size_t i = 0; i < passes; i++) {
 			if (gs_technique_begin_pass(tech, i)) {
 				gs_draw_sprite(texture, 0, 0, 0);
+				obs_capture_frame_drawn();
 
 				gs_technique_end_pass(tech);
 			}

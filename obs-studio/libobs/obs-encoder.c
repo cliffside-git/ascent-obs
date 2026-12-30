@@ -318,12 +318,13 @@ static void add_connection(struct obs_encoder *encoder)
 		if (gpu_encode_available(encoder)) {
 			start_gpu_encode(encoder);
 		} else {
-			const bool desktop =
-				!strcmp(encoder->info.id, "obs_x264") &&
-				obs_data_get_bool(encoder->context.settings, "desktop_replay");
+			obs_data_t *capture_settings =
+				!strcmp(encoder->info.id, "obs_x264")
+					? encoder->context.settings
+					: NULL;
 			start_raw_video(encoder->media, &info,
 					encoder->frame_rate_divisor,
-					receive_video, encoder, desktop);
+					receive_video, encoder, capture_settings);
 		}
 	}
 

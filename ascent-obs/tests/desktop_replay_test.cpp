@@ -110,6 +110,31 @@ void TestGameRecording() {
   CHECK(strcmp(obs_data_get_string(encoder, "preset"), "quality") == 0);
 }
 
+void TestStartupSettings() {
+  OBSDataAutoRelease encoder = obs_data_create();
+  const auto check = [&](const char* json, bool expected) {
+    OBSDataAutoRelease start = obs_data_create_from_json(json);
+    for (auto id : {"obs_x264", "jim_av1_nvenc", "h264_texture_amf"}) {
+      obs_data_set_string(encoder, "id", id);
+      obs_data_set_bool(encoder, "wait_for_capture", true);
+      settings::ApplyCaptureOptimizations(start, encoder);
+      CHECK(obs_data_get_bool(encoder, "wait_for_capture") ==
+            (expected && !strcmp(id, "obs_x264")));
+    }
+  };
+  check(R"({"recorder_type":1,"sources":{"game":{"process_id":7}}})", true);
+  check(R"({"recorder_type":2,"sources":{"monitor":{"enable":true}}})", true);
+  check(R"({"recorder_type":1,"sources":{"window_capture":{"handle":7}}})", true);
+  check(R"({"recorder_type":1,"sources":{"monitor":{"enable":true,"follow_window":7}}})", true);
+  check(R"({"recorder_type":3,"sources":{"game":{"process_id":7}}})", false);
+  check(R"({"recorder_type":1,"sources":{"game":{"process_id":0}}})", false);
+  check(R"({"recorder_type":1,"sources":{"game":{"process_id":7},"monitor":{"enable":true}}})", false);
+  check(R"({"recorder_type":2,"sources":{"monitor":{"enable":true},"auxSources":{}}})", false);
+  check(R"({"recorder_type":1,"sources":{"window_capture":{},"tobii":{}}})", false);
+  check(R"({"recorder_type":1,"sources":{"game":{"process_id":7},"brb":{}}})", false);
+}
+
+
 void TestPicture() {
   obs_enter_graphics();
   constexpr uint32_t side = 256;
@@ -349,6 +374,26 @@ void CheckRenderedScene(void* data) {
     ++frames;
 }
 
+// Reproduce the recorder's startup order. The audio thread continues
+// enumerating the video mixes while a new resolution replaces the view.
+void TestVideoResetWithAudio() {
+  obs_audio_info audio = {};
+  audio.samples_per_sec = 48000;
+  audio.speakers = SPEAKERS_STEREO;
+  CHECK(obs_reset_audio(&audio));
+  obs_video_info v = {};
+  const bool ready = obs_get_video_info(&v);
+  CHECK(ready);
+  if (ready) {
+    v.output_format = VIDEO_FORMAT_NV12;
+    for (int i = 0; i < 24; ++i) {
+      v.output_width = v.output_height = i % 2 ? 128 : 256;
+      CHECK(obs_reset_video(&v) == OBS_VIDEO_SUCCESS);
+      CHECK(obs_get_audio() != nullptr && obs_get_video() != nullptr);
+    }
+  }
+}
+
 void TestRaw(uint32_t size, video_format format) {
   obs_video_info v = {};
   v.graphics_module = "libobs-d3d11";
@@ -388,6 +433,7 @@ int main() {
   if (!obs_startup("en-US", nullptr, nullptr)) return 1;
   TestPreset();
   TestGameRecording();
+  TestStartupSettings();
   TestCursor();
   TestSoftwareThreads();
   TestReplayPadding();
@@ -396,6 +442,7 @@ int main() {
   TestRaw(128, VIDEO_FORMAT_NV12);
   // I420 exercises eager readback even on drivers with native NV12 textures.
   TestRaw(128, VIDEO_FORMAT_I420);
+  TestVideoResetWithAudio();
   obs_shutdown();
   printf(failures ? "FAILED (%d)\n" : "ALL PASSED\n", failures);
   return failures ? 1 : 0;

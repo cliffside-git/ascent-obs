@@ -625,6 +625,16 @@ static bool repeat_desktop(struct obs_core_video_mix *video, uint64_t stamp)
 	return reused;
 }
 
+/* Scoped to the current view draw. Displays and unrelated mixes cannot
+ * unblock startup. This is a source readiness signal, never a pixel test. */
+static THREAD_LOCAL struct obs_core_video_mix *waiting_mix;
+
+void obs_capture_frame_drawn(void)
+{
+	if (waiting_mix)
+		waiting_mix->capture_deadline_ns = 0;
+}
+
 static inline void render_video(struct obs_core_video_mix *video,
 				bool raw_active, const bool gpu_active,
 				int cur_texture)
@@ -675,7 +685,16 @@ static inline void render_video(struct obs_core_video_mix *video,
 	gs_enable_depth_test(false);
 	gs_set_cull_mode(GS_NEITHER);
 
+	if (video->capture_deadline_ns)
+		waiting_mix = video;
 	render_main_texture(video);
+	waiting_mix = NULL;
+
+	/* Keep rendering the view (including privacy checks), but don't
+	 * stage a placeholder or enqueue a timestamp for it. Paired audio
+	 * will align to the first submitted video frame as usual. */
+	if (video->capture_deadline_ns)
+		raw_active = false;
 
 	if (raw_active || gpu_active) {
 		gs_texture_t *const *convert_textures = video->convert_textures;
@@ -1031,7 +1050,7 @@ static inline void video_sleep(struct obs_core_video *video, uint64_t *p_time,
 		bool raw_active = video->raw_was_active;
 		bool gpu_active = video->gpu_was_active;
 
-		if (raw_active)
+		if (raw_active && !video->capture_deadline_ns)
 			deque_push_back(&video->vframe_info_buffer,
 					&vframe_info, sizeof(vframe_info));
 		if (gpu_active)
@@ -1069,15 +1088,17 @@ static inline void output_frame(struct obs_core_video_mix *video)
 	GS_DEBUG_MARKER_END();
 	profile_end(output_frame_render_video_name);
 
+	/* Submit this frame's copies before mapping the previous frame.
+	 * Otherwise some drivers defer work until after the CPU readback. */
+	profile_start(output_frame_gs_flush_name);
+	gs_flush();
+	profile_end(output_frame_gs_flush_name);
+
 	if (raw_active && !repeat_staged_frame(video, cur_texture, prev_texture)) {
 		profile_start(output_frame_download_frame_name);
 		frame_ready = download_frame(video, prev_texture, &frame);
 		profile_end(output_frame_download_frame_name);
 	}
-
-	profile_start(output_frame_gs_flush_name);
-	gs_flush();
-	profile_end(output_frame_gs_flush_name);
 
 	gs_leave_context();
 	profile_end(output_frame_gs_context_name);
@@ -1267,8 +1288,18 @@ static inline void update_active_state(struct obs_core_video_mix *video)
 
 	if (!was_active && active)
 		clear_base_frame_data(video);
-	if (!raw_was_active && raw_active)
+	if (!raw_was_active && raw_active) {
 		clear_raw_frame_data(video);
+		/* Only the first quarter second can be deferred. A minimized
+		 * or unresponsive target must not prevent output forever. */
+		if (video->wait_for_capture)
+			video->capture_deadline_ns = os_gettime_ns() + 250000000;
+	}
+	if (video->capture_deadline_ns &&
+	    (!raw_active || gpu_active || !video->wait_for_capture ||
+	     obs->video.mixes.num != 1 ||
+	     os_gettime_ns() >= video->capture_deadline_ns))
+		video->capture_deadline_ns = 0;
 	if (!gpu_was_active && gpu_active)
 		clear_gpu_frame_data(video);
 

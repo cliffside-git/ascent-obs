@@ -1115,6 +1115,7 @@ static void duplicator_capture_render(void *data, gs_effect_t *unused)
 
 		while (gs_effect_loop(opaque_effect, tech_name)) {
 			gs_draw_sprite(texture, 0, 0, 0);
+			obs_capture_frame_drawn();
 		}
 
 		if (rot != 0)
