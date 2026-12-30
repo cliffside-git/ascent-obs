@@ -428,6 +428,12 @@ static void free_copy_surfaces(struct obs_core_video_mix *video)
 static bool init_copy_surfaces(struct obs_core_video_mix *video,
 			       enum gs_color_format format)
 {
+	/* Drivers without native NV12/P010 textures allocate staging surfaces
+	 * up front. Both that path and deferred readback need conversion planes. */
+	if (video->gpu_conversion && !video->convert_textures[0] &&
+	    !init_raw_conversion(video))
+		return false;
+
 	const struct video_output_info *info =
 		video_output_get_info(video->video);
 	bool success = true;
@@ -480,11 +486,8 @@ bool obs_ensure_copy_surfaces(struct obs_core_video_mix *video)
 		return true;
 
 	gs_enter_context(obs->video.graphics);
-	bool success = !video->gpu_conversion || video->convert_textures[0] ||
-		       init_raw_conversion(video);
-	if (success)
-		success = init_copy_surfaces(video, gs_texture_get_color_format(
-							    video->render_texture));
+	bool success = init_copy_surfaces(
+		video, gs_texture_get_color_format(video->render_texture));
 	gs_leave_context();
 	return success;
 }

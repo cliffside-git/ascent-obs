@@ -309,6 +309,7 @@ void TestCursor() {
 
 struct Frames {
   uint32_t width;
+  video_format format;
   uint64_t last = 0;
   std::atomic<int> good{0};
   std::atomic<int> bad{0};
@@ -316,10 +317,16 @@ struct Frames {
 
 void RawFrame(void* param, video_data* frame) {
   auto& frames = *static_cast<Frames*>(param);
+  const bool planar = frames.format == VIDEO_FORMAT_I420;
+  const auto neutral = [](uint8_t value) { return value >= 120 && value <= 136; };
   if (!frame->data[0] || !frame->data[1] ||
-      frame->linesize[0] < frames.width || frame->linesize[1] < frames.width ||
+      frame->linesize[0] < frames.width ||
+      frame->linesize[1] < (planar ? frames.width / 2 : frames.width) ||
       frame->timestamp <= frames.last || frame->data[0][0] < 220 ||
-      frame->data[1][0] < 120 || frame->data[1][0] > 136) {
+      !neutral(frame->data[1][0]) ||
+      (planar ? (!frame->data[2] || frame->linesize[2] < frames.width / 2 ||
+                 !neutral(frame->data[2][0]))
+              : !neutral(frame->data[1][1]))) {
     ++frames.bad;
   } else {
     ++frames.good;
@@ -342,14 +349,14 @@ void CheckRenderedScene(void* data) {
     ++frames;
 }
 
-void TestRaw(uint32_t size) {
+void TestRaw(uint32_t size, video_format format) {
   obs_video_info v = {};
   v.graphics_module = "libobs-d3d11";
   v.fps_num = 30;
   v.fps_den = 1;
   v.base_width = v.base_height = 256;
   v.output_width = v.output_height = size;
-  v.output_format = VIDEO_FORMAT_NV12;
+  v.output_format = format;
   v.colorspace = VIDEO_CS_709;
   v.range = VIDEO_RANGE_PARTIAL;
   v.gpu_conversion = true;
@@ -363,7 +370,7 @@ void TestRaw(uint32_t size) {
   obs_add_main_render_callback(White, nullptr);
   obs_add_main_rendered_callback(CheckRenderedScene, &checked);
   for (int i = 0; i < 2; ++i) {
-    Frames frames{size};
+    Frames frames{size, format};
     obs_add_raw_video_callback(nullptr, RawFrame, &frames);
     for (int wait = 0; wait < 200 && frames.good < 12; ++wait) Sleep(10);
     obs_remove_raw_video_callback(RawFrame, &frames);
@@ -385,8 +392,10 @@ int main() {
   TestSoftwareThreads();
   TestReplayPadding();
   TestReplayTail();
-  TestRaw(256);
-  TestRaw(128);
+  TestRaw(256, VIDEO_FORMAT_NV12);
+  TestRaw(128, VIDEO_FORMAT_NV12);
+  // I420 exercises eager readback even on drivers with native NV12 textures.
+  TestRaw(128, VIDEO_FORMAT_I420);
   obs_shutdown();
   printf(failures ? "FAILED (%d)\n" : "ALL PASSED\n", failures);
   return failures ? 1 : 0;
