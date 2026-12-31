@@ -60,6 +60,10 @@ protected:
     skipped_frame_counter_ = 0;
     last_drop_frame_ratio_ = 0.0;
     notify_high_cpu_ = false;
+    // the skipped-frames counter is shared by every output, so remember
+    // where it was when this output started (see FillRecordingStat)
+    skipped_frames_at_start_ =
+      video_output_get_skipped_frames(obs_get_video());
   }
 
   virtual void OnDelayOutputStopped();
@@ -87,6 +91,7 @@ protected:
   int  skipped_frame_counter_ = 0;
   double  last_drop_frame_ratio_ = 0.0;
   bool notify_high_cpu_ = false;
+  uint32_t skipped_frames_at_start_ = 0;
 
   int skip_delay_frames_lagged_ = -1;
   int skip_delay_frames_drawn_ = -1;
