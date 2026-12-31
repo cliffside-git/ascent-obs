@@ -15,6 +15,7 @@
 #include "obs_control/commands/command_set_brb.h"
 #include "obs_control/commands/command_split_video.h"
 #include "obs_control/commands/command_swap_to_follow_window.h"
+#include "obs_control/commands/command_set_window_view.h"
 
 #include <windows.h>
 
@@ -94,6 +95,7 @@ bool OBSControl::Init(OBSControlCommunications* communications) {
   INIT_COMMAND(protocol::commands::SPLIT_VIDEO, CommandSplitVideo);
   INIT_COMMAND(protocol::commands::SWAP_TO_FOLLOW_WINDOW,
                CommandSwapToFollowWindow);
+  INIT_COMMAND(protocol::commands::SET_WINDOW_VIEW, CommandSetWindowView);
 
   initialized_ = true;
 

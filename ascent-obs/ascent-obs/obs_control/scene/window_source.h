@@ -4,6 +4,7 @@
 //-----------------------------------------------------------------------------
 
 #include "obs_control/scene/source.h"
+#include "obs_control/settings.h"
 
 //-----------------------------------------------------------------------------
 
@@ -24,6 +25,10 @@ public:
 
   virtual bool Create(OBSData& data, obs_scene_t* scene, bool visible = true);
 
+  // crop from the START payload's "view" or SET_WINDOW_VIEW
+  void SetCrop(const settings::WindowView& view);
+  const settings::WindowView& view() const { return view_; }
+
   virtual const char* name() override {
     return "window";
   };
@@ -36,10 +41,12 @@ protected:
 private:
 
   bool CreateWindowSource(obs_scene_t* scene);
+  void ApplyTransform();
 
 private:
   bool cursor_ = false;
   int64_t window_handle_ = 0;
+  settings::WindowView view_;
 
 };
 

@@ -57,7 +57,13 @@ enum Commands {
   // {"monitor": <the START monitor payload, follow_window + brb_when_unfocused
   // + DXGI>}: a running window capture moves to a follow-window monitor source
   // in the same output (no new file). Answered by SOURCE_SWAPPED. 1.3.8+
-  SWAP_TO_FOLLOW_WINDOW
+  SWAP_TO_FOLLOW_WINDOW,
+  // {"view": {"hidden": bool, "mute_game_audio": bool,
+  //           "crop": {"left","top","right","bottom"}}}: a running window
+  // capture shows BRB instead of the window while hidden, silences the game
+  // process audio while muted and crops that many window pixels off each
+  // edge (browser games: the page without the browser's bars). 1.3.11+
+  SET_WINDOW_VIEW
 };
 
 namespace recorderType {

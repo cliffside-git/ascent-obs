@@ -42,6 +42,10 @@ bool WindowSource::Create(OBSData& data, obs_scene_t* scene,
 
   cursor_ = obs_data_get_bool(data, kSettingCursor);
   window_handle_ = settings::ParseHandle(data, kSettingWindowHandle);
+  {
+    OBSDataAutoRelease view = obs_data_get_obj(data, settings::kSettingsWindowView);
+    view_ = settings::ParseWindowView(view);
+  }
 
   blog(LOG_INFO, "capture window handle %lld.", (long long)window_handle_);
 
@@ -69,13 +73,13 @@ bool WindowSource::CreateWindowSource(obs_scene_t* scene) {
   source_item_ = obs_scene_add(scene, source_->get_source());
   obs_data_release(window_settings);
 
-  //SetTransform(source_item_, OBS_BOUNDS_SCALE_INNER);
-  SetTransform(source_item_, OBS_BOUNDS_STRETCH);
+  ApplyTransform();
 
   blog(LOG_INFO,
-       "window source [handle:%lld cursor:%d] added",
+       "window source [handle:%lld cursor:%d crop:%d,%d,%d,%d] added",
        (long long)window_handle_,
-       cursor_);
+       cursor_, view_.crop_left, view_.crop_top, view_.crop_right,
+       view_.crop_bottom);
 
   return true;
 }
@@ -101,7 +105,33 @@ void WindowSource::OnVisiblityChanged(bool visible) {
 }
 
 //-----------------------------------------------------------------------------
+void WindowSource::ApplyTransform() {
+  if (!source_item_) {
+    return;
+  }
+  obs_sceneitem_crop crop = {view_.crop_left, view_.crop_top,
+                             view_.crop_right, view_.crop_bottom};
+  obs_sceneitem_set_crop(source_item_, &crop);
+  // a cropped page keeps its shape (fit inside the canvas); the whole window
+  // fills the canvas as before
+  SetTransform(source_item_,
+               view_.has_crop ? OBS_BOUNDS_SCALE_INNER : OBS_BOUNDS_STRETCH);
+}
+
+//-----------------------------------------------------------------------------
+void WindowSource::SetCrop(const settings::WindowView& view) {
+  view_.has_crop = view.has_crop;
+  view_.crop_left = view.crop_left;
+  view_.crop_top = view.crop_top;
+  view_.crop_right = view.crop_right;
+  view_.crop_bottom = view.crop_bottom;
+  ApplyTransform();
+  blog(LOG_INFO, "window source crop: %d,%d,%d,%d", view_.crop_left,
+       view_.crop_top, view_.crop_right, view_.crop_bottom);
+}
+
+//-----------------------------------------------------------------------------
 void WindowSource::OnSetVisibilty() {
-  SetTransform(source_item_, OBS_BOUNDS_STRETCH);
+  ApplyTransform();
   obs_sceneitem_set_order(source_item_, OBS_ORDER_MOVE_TOP);
 }

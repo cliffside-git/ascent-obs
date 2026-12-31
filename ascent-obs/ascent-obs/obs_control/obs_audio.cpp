@@ -455,8 +455,9 @@ void OBSAudioControl::UpdateOuputDevices(bool is_game_audio_capture) {
     audio_process_capture_control_->SetMute(!is_game_audio_capture);
   } 
 
+  desktop_muted_for_game_ = is_game_audio_capture;
   if (dekstop_volume_control_.get()) {
-    dekstop_volume_control_->SetMute(is_game_audio_capture);
+    dekstop_volume_control_->SetMute(is_game_audio_capture || view_muted_);
   }
 }
 
@@ -769,4 +770,55 @@ bool OBSAudioControl::IsAudioProcessAlreadyCaptured(const char* process_name) {
   }
 
   return false;
+}
+
+//------------------------------------------------------------------------------
+int OBSAudioControl::SetProcessAudioMuted(const char* process_name,
+                                          bool muted) {
+  int matched = 0;
+  view_muted_ = muted;
+  if (dekstop_volume_control_.get()) {
+    dekstop_volume_control_->SetMute(muted || desktop_muted_for_game_);
+  }
+  for (auto& iter : audio_sources_) {
+    if (iter.second == dekstop_volume_control_) {
+      continue;
+    }
+    obs_source_t* source = iter.second ? iter.second->audio_source() : nullptr;
+    if (!source || strcmp(obs_source_get_id(source), "wasapi_output_capture") != 0) {
+      continue;
+    }
+    if (muted) {
+      if (view_muted_outputs_.find(iter.first) == view_muted_outputs_.end()) {
+        view_muted_outputs_[iter.first] = obs_source_muted(source);
+      }
+      obs_source_set_muted(source, true);
+    } else {
+      auto before = view_muted_outputs_.find(iter.first);
+      if (before != view_muted_outputs_.end()) {
+        obs_source_set_muted(source, before->second);
+      }
+    }
+    blog(LOG_INFO, "window view: output '%s' muted=%d", iter.first.c_str(),
+         obs_source_muted(source));
+  }
+  if (!muted) {
+    view_muted_outputs_.clear();
+  }
+  if (!process_name || !*process_name) {
+    return matched;
+  }
+  for (auto& iter : process_audio_sources_v2_) {
+    obs_source_t* audio_source = iter->audio_source();
+    if (!audio_source) {
+      continue;
+    }
+    OBSDataAutoRelease source_settings = obs_source_get_settings(audio_source);
+    auto audio_process_name = obs_data_get_string(source_settings, OPT_PROCESS);
+    if (audio_process_name && _stricmp(process_name, audio_process_name) == 0) {
+      iter->SetMute(muted);
+      matched++;
+    }
+  }
+  return matched;
 }
