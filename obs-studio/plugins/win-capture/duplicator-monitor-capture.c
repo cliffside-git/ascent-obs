@@ -110,6 +110,11 @@ struct duplicator_capture {
 	float reset_timeout;
 	struct cursor_data cursor_data;
 
+	uint64_t desktop_stamp;
+	uint64_t last_generation;
+	POINT last_cursor_pos;
+	HCURSOR last_cursor;
+
 	void *winrt_module;
 	struct winrt_exports exports;
 	struct winrt_capture *capture_winrt;
@@ -204,8 +209,11 @@ static void GetMonitorName(HMONITOR handle, char *name, size_t count)
 	if (GetMonitorInfoW(handle, (LPMONITORINFO)&mi) &&
 	    GetMonitorTarget(mi.szDevice, &target)) {
 		char *friendly_name;
-		os_wcs_to_utf8_ptr(target.monitorFriendlyDeviceName, 0,
-				   &friendly_name);
+		/* Virtual displays can provide a valid but empty friendly name. */
+		const wchar_t *label = target.monitorFriendlyDeviceName[0]
+					       ? target.monitorFriendlyDeviceName
+					       : mi.szDevice;
+		os_wcs_to_utf8_ptr(label, 0, &friendly_name);
 
 		strcpy_s(name, count, friendly_name);
 		bfree(friendly_name);
@@ -532,6 +540,7 @@ static inline void update_settings(struct duplicator_capture *capture,
 	capture->capture_cursor = obs_data_get_bool(settings, "capture_cursor");
 	capture->force_sdr = obs_data_get_bool(settings, "force_sdr");
 
+	capture->desktop_stamp = 0;
 	capture->logged_width = monitor.rect.right - monitor.rect.left;
 	capture->logged_height = monitor.rect.bottom - monitor.rect.top;
 
@@ -605,6 +614,45 @@ static void duplicator_capture_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, "monitor_wgc", 0);
 	obs_data_set_default_bool(settings, "capture_cursor", true);
 	obs_data_set_default_bool(settings, "force_sdr", false);
+}
+
+/* The graphics thread calls this after tick and before drawing. Only a
+ * valid, unchanged SDR monitor with the same cursor can reuse pixels.
+ * WGC needs its render callback to handle capture loss. */
+static void desktop_stamp(void *data, calldata_t *cd)
+{
+	struct duplicator_capture *capture = data;
+	uint64_t generation = 0;
+	int64_t qpc = 0;
+	HCURSOR cursor = NULL;
+	POINT pos = {0};
+	bool valid = false;
+
+	if (capture->method != METHOD_WGC && capture->duplicator &&
+	    capture->width && capture->height &&
+	    gs_duplicator_get_color_space(capture->duplicator) == GS_CS_SRGB) {
+		valid = gs_duplicator_get_frame_info(capture->duplicator,
+						    &generation, &qpc);
+		if (capture->capture_cursor && capture->cursor_data.visible) {
+			cursor = capture->cursor_data.current_cursor;
+			pos = capture->cursor_data.cursor_pos;
+		}
+	}
+
+	if (!valid || !generation || !qpc) {
+		capture->desktop_stamp = 0;
+		return;
+	}
+
+	if (!capture->desktop_stamp || capture->last_generation != generation ||
+	    capture->last_cursor != cursor || capture->last_cursor_pos.x != pos.x ||
+	    capture->last_cursor_pos.y != pos.y) {
+		capture->desktop_stamp = os_gettime_ns();
+		capture->last_generation = generation;
+		capture->last_cursor = cursor;
+		capture->last_cursor_pos = pos;
+	}
+	calldata_set_int(cd, "stamp", (long long)capture->desktop_stamp);
 }
 
 // ASCENT_EDIT_START: frame provenance for follow-window capture
@@ -736,6 +784,8 @@ static void *duplicator_capture_create(obs_data_t *settings,
 			 "out int generation, out int x, out int y, out int width, "
 			 "out int height)",
 			 duplicator_frame_info, capture);
+	proc_handler_add(obs_source_get_proc_handler(source),
+			 "void desktop_stamp(out int stamp)", desktop_stamp, capture);
 	// ASCENT_EDIT_END: frame provenance for follow-window capture
 
 	return capture;
@@ -762,6 +812,7 @@ static void reset_capture_data(struct duplicator_capture *capture)
 
 static void free_capture_data(struct duplicator_capture *capture)
 {
+	capture->desktop_stamp = 0;
 	if (capture->capture_winrt) {
 		capture->exports.winrt_capture_free(capture->capture_winrt);
 		capture->capture_winrt = NULL;
@@ -1064,6 +1115,7 @@ static void duplicator_capture_render(void *data, gs_effect_t *unused)
 
 		while (gs_effect_loop(opaque_effect, tech_name)) {
 			gs_draw_sprite(texture, 0, 0, 0);
+			obs_capture_frame_drawn();
 		}
 
 		if (rot != 0)

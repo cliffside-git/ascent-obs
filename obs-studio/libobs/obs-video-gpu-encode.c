@@ -173,10 +173,11 @@ static void *gpu_encode_thread(void *data)
 
 		if (--tf.count) {
 			tf.timestamp += interval;
+			if (!tf.repeated_desktop)
+				video_output_inc_texture_skipped_frames(video->video);
+			tf.repeated_desktop = false;
 			deque_push_front(&video->gpu_encoder_queue, &tf,
 					 sizeof(tf));
-
-			video_output_inc_texture_skipped_frames(video->video);
 		} else {
 			deque_push_back(&video->gpu_encoder_avail_queue, &tf,
 					sizeof(tf));
@@ -201,43 +202,58 @@ static void *gpu_encode_thread(void *data)
 	return NULL;
 }
 
-bool init_gpu_encoding(struct obs_core_video_mix *video)
+bool obs_add_encode_texture(struct obs_core_video_mix *video)
 {
 	const struct video_output_info *info =
 		video_output_get_info(video->video);
 
-	video->gpu_encode_stop = false;
+	gs_texture_t *tex = NULL;
+	gs_texture_t *tex_uv = NULL;
 
-	deque_reserve(&video->gpu_encoder_avail_queue, NUM_ENCODE_TEXTURES);
-	for (size_t i = 0; i < NUM_ENCODE_TEXTURES; i++) {
-		gs_texture_t *tex;
-		gs_texture_t *tex_uv;
-
-		if (info->format == VIDEO_FORMAT_P010) {
-			gs_texture_create_p010(
-				&tex, &tex_uv, info->width, info->height,
-				GS_RENDER_TARGET | GS_SHARED_KM_TEX);
-		} else {
-			gs_texture_create_nv12(
-				&tex, &tex_uv, info->width, info->height,
-				GS_RENDER_TARGET | GS_SHARED_KM_TEX);
-		}
-		if (!tex) {
-			return false;
-		}
+	if (info->format == VIDEO_FORMAT_P010) {
+		gs_texture_create_p010(
+			&tex, &tex_uv, info->width, info->height,
+			GS_RENDER_TARGET | GS_SHARED_KM_TEX);
+	} else {
+		gs_texture_create_nv12(
+			&tex, &tex_uv, info->width, info->height,
+			GS_RENDER_TARGET | GS_SHARED_KM_TEX);
+	}
+	if (!tex) {
+		return false;
+	}
 
 #ifdef _WIN32
-		uint32_t handle = gs_texture_get_shared_handle(tex);
+	uint32_t handle = gs_texture_get_shared_handle(tex);
 #else
-		uint32_t handle = (uint32_t)-1;
+	uint32_t handle = (uint32_t)-1;
 #endif
 
-		struct obs_tex_frame frame = {.tex = tex,
-					      .tex_uv = tex_uv,
-					      .handle = handle};
+	struct obs_tex_frame frame = {.tex = tex,
+				      .tex_uv = tex_uv,
+				      .handle = handle};
 
-		deque_push_back(&video->gpu_encoder_avail_queue, &frame,
-				sizeof(frame));
+	deque_push_back(&video->gpu_encoder_avail_queue, &frame,
+			sizeof(frame));
+	video->encode_textures++;
+	return true;
+}
+
+bool init_gpu_encoding(struct obs_core_video_mix *video)
+{
+	video->gpu_encode_stop = false;
+	video->desktop_repeats = 0;
+	video->encode_textures = 0;
+	const bool game = os_atomic_load_bool(&video->game_recording);
+	video->grow_encode_textures = game || os_atomic_load_bool(&video->desktop_replay);
+	/* Reserve the full queue and grow before it runs dry. Give games
+	 * one additional texture of headroom for bursts. */
+	deque_reserve(&video->gpu_encoder_avail_queue,
+		      NUM_ENCODE_TEXTURES * sizeof(struct obs_tex_frame));
+	size_t initial = video->grow_encode_textures ? (game ? 4 : 3) : NUM_ENCODE_TEXTURES;
+	for (size_t i = 0; i < initial; i++) {
+		if (!obs_add_encode_texture(video))
+			return false;
 	}
 
 	if (os_sem_init(&video->gpu_encode_semaphore, 0) != 0)
@@ -267,6 +283,13 @@ void stop_gpu_encoding_thread(struct obs_core_video_mix *video)
 
 void free_gpu_encoding(struct obs_core_video_mix *video)
 {
+	if (os_atomic_load_bool(&video->desktop_replay))
+		blog(LOG_INFO, "Desktop replay: %zu encoder textures, %llu reused frames",
+		     video->encode_textures, (unsigned long long)video->desktop_repeats);
+	if (os_atomic_load_bool(&video->game_recording))
+		blog(LOG_INFO, "Game recording: %zu encoder textures", video->encode_textures);
+	os_atomic_set_bool(&video->game_recording, false);
+	os_atomic_set_bool(&video->desktop_replay, false);
 	if (video->gpu_encode_semaphore) {
 		os_sem_destroy(video->gpu_encode_semaphore);
 		video->gpu_encode_semaphore = NULL;

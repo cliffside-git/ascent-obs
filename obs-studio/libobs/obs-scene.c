@@ -989,6 +989,58 @@ update_transforms_and_prune_sources(obs_scene_t *scene,
 		resize_group(group_sceneitem);
 }
 
+/* Only a single unfiltered monitor can stand in for the entire scene.
+ * Keep the same view -> scene lock order as obs_view_render. */
+uint64_t obs_desktop_stamp(struct obs_core_video_mix *video)
+{
+	struct obs_view *view = video->view;
+	uint64_t stamp = 0;
+	struct obs_scene_item *monitor = NULL;
+
+	pthread_mutex_lock(&view->channels_mutex);
+	obs_source_t *source = view->channels[0];
+	obs_scene_t *scene = obs_scene_from_source(source);
+	if (!scene || source->removed || obs_source_filter_count(source))
+		goto done;
+
+	for (size_t i = 1; i < MAX_CHANNELS; i++)
+		if (view->channels[i] &&
+		    (view->channels[i]->info.output_flags & OBS_SOURCE_VIDEO))
+			goto done;
+
+	video_lock(scene);
+	for (struct obs_scene_item *item = scene->first_item; item; item = item->next) {
+		if (!(item->source->info.output_flags & OBS_SOURCE_VIDEO))
+			continue;
+		if (!item->user_visible || item->hide_transition ||
+		    item->show_transition)
+			goto unlock;
+		if (monitor || strcmp(item->source->info.id, "monitor_capture") ||
+		    item->source->removed || obs_source_filter_count(item->source) ||
+		    item->item_render || os_atomic_load_bool(&item->update_transform) ||
+		    source_size_changed(item))
+			goto unlock;
+		monitor = item;
+	}
+	if (monitor) {
+		uint8_t buf[128];
+		calldata_t cd;
+		calldata_init_fixed(&cd, buf, sizeof(buf));
+		if (proc_handler_call(monitor->source->context.procs, "desktop_stamp", &cd))
+			stamp = (uint64_t)calldata_int(&cd, "stamp");
+		if (memcmp(&video->desktop_transform, &monitor->draw_transform,
+			   sizeof(struct matrix4))) {
+			video->desktop_transform = monitor->draw_transform;
+			stamp = 0;
+		}
+	}
+unlock:
+	video_unlock(scene);
+done:
+	pthread_mutex_unlock(&view->channels_mutex);
+	return stamp;
+}
+
 static void scene_video_render(void *data, gs_effect_t *effect)
 {
 	obs_scene_item_ptr_array_t remove_items;

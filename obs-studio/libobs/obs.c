@@ -201,6 +201,14 @@ static bool obs_init_gpu_conversion(struct obs_core_video_mix *video)
 		}
 	}
 
+	return true;
+}
+
+/* Separate conversion planes are only read by raw-video consumers.
+ * Texture encoders use convert_textures_encode for both planes. */
+static bool init_raw_conversion(struct obs_core_video_mix *video)
+{
+	const struct video_output_info *info = video_output_get_info(video->video);
 	bool success = true;
 
 	switch (info->format) {
@@ -295,11 +303,6 @@ static bool obs_init_gpu_conversion(struct obs_core_video_mix *video)
 			if (video->convert_textures[c]) {
 				gs_texture_destroy(video->convert_textures[c]);
 				video->convert_textures[c] = NULL;
-			}
-			if (video->convert_textures_encode[c]) {
-				gs_texture_destroy(
-					video->convert_textures_encode[c]);
-				video->convert_textures_encode[c] = NULL;
 			}
 		}
 	}
@@ -402,28 +405,38 @@ static bool obs_init_gpu_copy_surfaces(struct obs_core_video_mix *video,
 	return true;
 }
 
-static bool obs_init_textures(struct obs_core_video_mix *video)
+static void free_copy_surfaces(struct obs_core_video_mix *video)
 {
+	for (size_t i = 0; i < NUM_TEXTURES; i++) {
+		for (size_t c = 0; c < NUM_CHANNELS; c++) {
+			if (video->copy_surfaces[i][c]) {
+				gs_stagesurface_destroy(
+					video->copy_surfaces[i][c]);
+				video->copy_surfaces[i][c] = NULL;
+			}
+		}
+#ifdef _WIN32
+		if (video->copy_surfaces_encode[i]) {
+			gs_stagesurface_destroy(
+				video->copy_surfaces_encode[i]);
+			video->copy_surfaces_encode[i] = NULL;
+		}
+#endif
+	}
+}
+
+static bool init_copy_surfaces(struct obs_core_video_mix *video,
+			       enum gs_color_format format)
+{
+	/* Drivers without native NV12/P010 textures allocate staging surfaces
+	 * up front. Both that path and deferred readback need conversion planes. */
+	if (video->gpu_conversion && !video->convert_textures[0] &&
+	    !init_raw_conversion(video))
+		return false;
+
 	const struct video_output_info *info =
 		video_output_get_info(video->video);
-
 	bool success = true;
-
-	enum gs_color_format format = GS_BGRA;
-	switch (info->format) {
-	case VIDEO_FORMAT_I010:
-	case VIDEO_FORMAT_P010:
-	case VIDEO_FORMAT_I210:
-	case VIDEO_FORMAT_I412:
-	case VIDEO_FORMAT_YA2L:
-	case VIDEO_FORMAT_P216:
-	case VIDEO_FORMAT_P416:
-		format = GS_RGBA16F;
-		break;
-	default:
-		break;
-	}
-
 	for (size_t i = 0; i < NUM_TEXTURES; i++) {
 #ifdef _WIN32
 		if (video->using_nv12_tex) {
@@ -460,6 +473,51 @@ static bool obs_init_textures(struct obs_core_video_mix *video)
 		}
 	}
 
+	if (!success)
+		free_copy_surfaces(video);
+	return success;
+}
+
+/* Called on the graphics thread before accepting the first raw frame.
+ * Hardware-only recording never reads the converted pixels back. */
+bool obs_ensure_copy_surfaces(struct obs_core_video_mix *video)
+{
+	if (video->copy_surfaces[0][0])
+		return true;
+
+	gs_enter_context(obs->video.graphics);
+	bool success = init_copy_surfaces(
+		video, gs_texture_get_color_format(video->render_texture));
+	gs_leave_context();
+	return success;
+}
+
+static bool obs_init_textures(struct obs_core_video_mix *video)
+{
+	const struct video_output_info *info =
+		video_output_get_info(video->video);
+
+	bool success = true;
+
+	enum gs_color_format format = GS_BGRA;
+	switch (info->format) {
+	case VIDEO_FORMAT_I010:
+	case VIDEO_FORMAT_P010:
+	case VIDEO_FORMAT_I210:
+	case VIDEO_FORMAT_I412:
+	case VIDEO_FORMAT_YA2L:
+	case VIDEO_FORMAT_P216:
+	case VIDEO_FORMAT_P416:
+		format = GS_RGBA16F;
+		break;
+	default:
+		break;
+	}
+
+	if (!video->using_nv12_tex && !video->using_p010_tex &&
+	    !init_copy_surfaces(video, format))
+		return false;
+
 	enum gs_color_space space = GS_CS_SRGB;
 	switch (info->colorspace) {
 	case VIDEO_CS_2100_PQ:
@@ -487,30 +545,20 @@ static bool obs_init_textures(struct obs_core_video_mix *video)
 	if (!video->render_texture)
 		success = false;
 
-	video->output_texture = gs_texture_create(
-		info->width, info->height, format, 1, NULL, GS_RENDER_TARGET);
-	if (!video->output_texture)
-		success = false;
+	/* Only the scaling pass needs a second render target. */
+	if (info->width != video->ovi.base_width ||
+	    info->height != video->ovi.base_height) {
+		video->output_texture = gs_texture_create(
+			info->width, info->height, format, 1, NULL,
+			GS_RENDER_TARGET);
+		if (!video->output_texture)
+			success = false;
+	}
 
 	if (success) {
 		video->render_space = space;
 	} else {
-		for (size_t i = 0; i < NUM_TEXTURES; i++) {
-			for (size_t c = 0; c < NUM_CHANNELS; c++) {
-				if (video->copy_surfaces[i][c]) {
-					gs_stagesurface_destroy(
-						video->copy_surfaces[i][c]);
-					video->copy_surfaces[i][c] = NULL;
-				}
-			}
-#ifdef _WIN32
-			if (video->copy_surfaces_encode[i]) {
-				gs_stagesurface_destroy(
-					video->copy_surfaces_encode[i]);
-				video->copy_surfaces_encode[i] = NULL;
-			}
-#endif
-		}
+		free_copy_surfaces(video);
 
 		if (video->render_texture) {
 			gs_texture_destroy(video->render_texture);
@@ -747,8 +795,6 @@ static int obs_init_video(struct obs_video_info *ovi)
 
 	if (pthread_mutex_init(&video->task_mutex, NULL) < 0)
 		return OBS_VIDEO_FAIL;
-	if (pthread_mutex_init(&video->mixes_mutex, NULL) < 0)
-		return OBS_VIDEO_FAIL;
 
 	if (!obs_view_add2(&obs->data.main_view, ovi))
 		return OBS_VIDEO_FAIL;
@@ -802,23 +848,9 @@ static void obs_free_render_textures(struct obs_core_video_mix *video)
 		}
 	}
 
-	for (size_t i = 0; i < NUM_TEXTURES; i++) {
-		for (size_t c = 0; c < NUM_CHANNELS; c++) {
-			if (video->copy_surfaces[i][c]) {
-				gs_stagesurface_destroy(
-					video->copy_surfaces[i][c]);
-				video->copy_surfaces[i][c] = NULL;
-			}
-
-			video->active_copy_surfaces[i][c] = NULL;
-		}
-#ifdef _WIN32
-		if (video->copy_surfaces_encode[i]) {
-			gs_stagesurface_destroy(video->copy_surfaces_encode[i]);
-			video->copy_surfaces_encode[i] = NULL;
-		}
-#endif
-	}
+	free_copy_surfaces(video);
+	memset(video->active_copy_surfaces, 0,
+	       sizeof(video->active_copy_surfaces));
 
 	gs_texture_destroy(video->render_texture);
 
@@ -868,22 +900,26 @@ void obs_free_video_mix(struct obs_core_video_mix *video)
 
 static void obs_free_video(void)
 {
+	/* The audio thread can keep mixing across obs_reset_video. Publish
+	 * an empty list before releasing the lock, then tear down graphics
+	 * without blocking audio or leaving it a freed view to enumerate. */
+	DARRAY(struct obs_core_video_mix *) retired;
+	da_init(retired);
 	pthread_mutex_lock(&obs->video.mixes_mutex);
+	da_move(retired, obs->video.mixes);
+	obs->video.main_mix = NULL;
+	pthread_mutex_unlock(&obs->video.mixes_mutex);
+
 	size_t num_views = 0;
-	for (size_t i = 0; i < obs->video.mixes.num; i++) {
-		struct obs_core_video_mix *video = obs->video.mixes.array[i];
+	for (size_t i = 0; i < retired.num; i++) {
+		struct obs_core_video_mix *video = retired.array[i];
 		if (video && video->view)
 			num_views++;
 		obs_free_video_mix(video);
-		obs->video.mixes.array[i] = NULL;
 	}
 	if (num_views > 0)
 		blog(LOG_WARNING, "Number of remaining views: %ld", num_views);
-	pthread_mutex_unlock(&obs->video.mixes_mutex);
-
-	pthread_mutex_destroy(&obs->video.mixes_mutex);
-	pthread_mutex_init_value(&obs->video.mixes_mutex);
-	da_free(obs->video.mixes);
+	da_free(retired);
 
 	pthread_mutex_destroy(&obs->video.task_mutex);
 	pthread_mutex_init_value(&obs->video.task_mutex);
@@ -1240,6 +1276,7 @@ static bool obs_init(const char *locale, const char *module_config_path,
 	pthread_mutex_init_value(&obs->audio.monitoring_mutex);
 	pthread_mutex_init_value(&obs->audio.task_mutex);
 	pthread_mutex_init_value(&obs->video.task_mutex);
+	/* Shared by audio and video. Keep the same lock across video resets. */
 	pthread_mutex_init_value(&obs->video.mixes_mutex);
 
 	obs->name_store_owned = !store;
@@ -1453,6 +1490,7 @@ void obs_shutdown(void)
 	os_task_queue_destroy(obs->destruction_task_thread);
 	obs_free_hotkeys();
 	obs_free_graphics();
+	pthread_mutex_destroy(&obs->video.mixes_mutex);
 	proc_handler_destroy(obs->procs);
 	signal_handler_destroy(obs->signals);
 	obs->procs = NULL;
@@ -1835,7 +1873,7 @@ audio_t *obs_get_audio(void)
 
 video_t *obs_get_video(void)
 {
-	return obs->video.main_mix->video;
+	return obs->video.main_mix ? obs->video.main_mix->video : NULL;
 }
 
 obs_source_t *obs_get_output_source(uint32_t channel)
@@ -3157,11 +3195,22 @@ struct obs_core_video_mix *get_mix_for_video(video_t *v)
 void start_raw_video(video_t *v, const struct video_scale_info *conversion,
 		     uint32_t frame_rate_divisor,
 		     void (*callback)(void *param, struct video_data *frame),
-		     void *param)
+		     void *param, obs_data_t *capture_settings)
 {
 	struct obs_core_video_mix *video = get_mix_for_video(v);
-	if (video)
-		os_atomic_inc_long(&video->raw_active);
+	if (video) {
+		const bool desktop = capture_settings &&
+			obs_data_get_bool(capture_settings, "desktop_replay");
+		const bool wait = capture_settings &&
+			obs_data_get_bool(capture_settings, "wait_for_capture");
+		/* Publish both policies before the graphics thread sees the
+		 * first raw consumer. Never hold this across output_connect. */
+		pthread_mutex_lock(&obs->video.mixes_mutex);
+		long count = os_atomic_inc_long(&video->raw_active);
+		os_atomic_set_bool(&video->raw_desktop, desktop && count == 1);
+		video->wait_for_capture = wait && count == 1;
+		pthread_mutex_unlock(&obs->video.mixes_mutex);
+	}
 	video_output_connect2(v, conversion, frame_rate_divisor, callback,
 			      param);
 }
@@ -3190,7 +3239,7 @@ void obs_add_raw_video_callback2(
 {
 	struct obs_core_video_mix *video = obs->video.main_mix;
 	start_raw_video(video->video, conversion, frame_rate_divisor, callback,
-			param);
+			param, NULL);
 }
 
 void obs_remove_raw_video_callback(void (*callback)(void *param,
@@ -3252,8 +3301,18 @@ bool start_gpu_encode(obs_encoder_t *encoder)
 	obs_enter_graphics();
 	pthread_mutex_lock(&video->gpu_encoder_mutex);
 
-	if (!video->gpu_encoders.num)
+	if (!video->gpu_encoders.num) {
+		os_atomic_set_bool(&video->desktop_replay,
+				   obs_data_get_bool(encoder->context.settings,
+						     "desktop_replay"));
+		os_atomic_set_bool(&video->game_recording,
+				   obs_data_get_bool(encoder->context.settings,
+						     "game_recording"));
 		success = init_gpu_encoding(video);
+	} else {
+		os_atomic_set_bool(&video->desktop_replay, false);
+		os_atomic_set_bool(&video->game_recording, false);
+	}
 	if (success)
 		da_push_back(video->gpu_encoders, &encoder);
 	else

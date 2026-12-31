@@ -318,9 +318,13 @@ static void add_connection(struct obs_encoder *encoder)
 		if (gpu_encode_available(encoder)) {
 			start_gpu_encode(encoder);
 		} else {
+			obs_data_t *capture_settings =
+				!strcmp(encoder->info.id, "obs_x264")
+					? encoder->context.settings
+					: NULL;
 			start_raw_video(encoder->media, &info,
 					encoder->frame_rate_divisor,
-					receive_video, encoder);
+					receive_video, encoder, capture_settings);
 		}
 	}
 
@@ -601,8 +605,19 @@ static inline bool obs_encoder_initialize_internal(obs_encoder_t *encoder)
 	if (encoder->orig_info.create) {
 		can_reroute = true;
 		encoder->info = encoder->orig_info;
+		/* Desktop duplication starts on the graphics thread. Keep AMD
+		 * device creation out of DuplicateOutput1 during replay startup.
+		 * Never hold this lock around output startup or encoding. */
+		const char *id = encoder->orig_info.id;
+		const bool desktop_amf =
+			obs_data_get_bool(encoder->context.settings, "desktop_replay") &&
+			(!strcmp(id, "av1_texture_amf") || !strcmp(id, "h264_texture_amf"));
+		if (desktop_amf)
+			obs_enter_graphics();
 		encoder->context.data = encoder->orig_info.create(
 			encoder->context.settings, encoder);
+		if (desktop_amf)
+			obs_leave_graphics();
 		can_reroute = false;
 	}
 	if (!encoder->context.data)

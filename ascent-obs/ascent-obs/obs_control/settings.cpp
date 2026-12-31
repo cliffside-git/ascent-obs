@@ -108,6 +108,66 @@ void settings::SetDefaultVideo(OBSData& video_settings) {
 }
 
 //------------------------------------------------------------------------------
+void settings::ApplyCaptureOptimizations(obs_data_t* start, obs_data_t* encoder) {
+  using namespace libascentobs;
+  if (!encoder) return;
+  obs_data_unset_user_value(encoder, "desktop_replay");
+  obs_data_unset_user_value(encoder, "game_recording");
+  const auto type = obs_data_get_int(start, protocol::kTypeField);
+  OBSDataAutoRelease scene = obs_data_get_obj(start, kSettingsScene);
+  OBSDataAutoRelease monitor = obs_data_get_obj(scene, kSettingsSourceMonitor);
+  OBSDataAutoRelease game = obs_data_get_obj(scene, kSettingsSourceGame);
+  // Only a single capture can vouch for the first image of the whole scene.
+  // Keep overlays, streaming, and unrelated encoder clients on normal timing.
+  obs_data_unset_user_value(encoder, "wait_for_capture");
+  const bool recording = type == protocol::commands::recorderType::VIDEO ||
+                         type == protocol::commands::recorderType::REPLAY;
+  const int targets = (obs_data_get_int(game, "process_id") > 0) +
+                      obs_data_get_bool(monitor, "enable") +
+                      obs_data_has_user_value(scene, kSettingsSourceWindowCapture);
+  if (recording && targets == 1 &&
+      !strcmp(obs_data_get_string(encoder, "id"), "obs_x264") &&
+      !obs_data_has_user_value(scene, kSettingsSourceTobii) &&
+      !obs_data_has_user_value(scene, kSettingsSourceAux) &&
+      !obs_data_has_user_value(scene, kSettingsSourceBRB))
+    obs_data_set_bool(encoder, "wait_for_capture", true);
+
+  // Game capture uses the same encoder queue for either hook flavor.
+  // Game frames are always rendered, even when the scene looks static.
+  if ((type == protocol::commands::recorderType::VIDEO ||
+       type == protocol::commands::recorderType::REPLAY) &&
+      obs_data_get_int(game, "process_id") > 0 && !obs_data_get_bool(monitor, "force")) {
+    obs_data_set_bool(encoder, "game_recording", true);
+    // Reduce AV1 encode time on AMD. Respect explicit quality choices.
+    if (!obs_data_has_user_value(encoder, "preset") &&
+        !strcmp(obs_data_get_string(encoder, "id"), "av1_texture_amf")) {
+      obs_data_set_string(encoder, "preset", "balanced");
+    }
+    return;
+  }
+  if (type != protocol::commands::recorderType::REPLAY) return;
+  if (!obs_data_get_bool(monitor, "enable") ||
+      !obs_data_get_bool(monitor, "force") ||
+      obs_data_get_bool(monitor, kSettingsMonitorBrbWhenUnfocused) ||
+      obs_data_has_user_value(monitor, kSettingsMonitorFollowWindow) ||
+      obs_data_has_user_value(scene, kSettingsSourceGame) ||
+      obs_data_has_user_value(scene, kSettingsSourceWindowCapture) ||
+      obs_data_has_user_value(scene, kSettingsSourceBRB) ||
+      obs_data_has_user_value(scene, kSettingsSourceTobii) ||
+      obs_data_has_user_value(scene, kSettingsSourceAux)) {
+    return;
+  }
+
+  obs_data_set_bool(encoder, "desktop_replay", true);
+  const char* id = obs_data_get_string(encoder, "id");
+  if (obs_data_has_user_value(encoder, "preset") ||
+      (strcmp(id, "av1_texture_amf") && strcmp(id, "h264_texture_amf"))) {
+    return;
+  }
+  // Custom encoder parameters are applied afterwards and still win.
+  obs_data_set_string(encoder, "preset", "balanced");
+}
+
 void settings::SetDefaultVideoEncoder(OBSData& video_encoder) {
   UNUSED_PARAMETER(video_encoder);
 }

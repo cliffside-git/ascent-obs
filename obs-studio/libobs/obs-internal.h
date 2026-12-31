@@ -269,6 +269,8 @@ struct obs_tex_frame {
 	uint64_t lock_key;
 	int count;
 	bool released;
+	bool repeated_desktop;
+	uint64_t desktop_stamp;
 };
 
 struct obs_task_info {
@@ -299,13 +301,27 @@ struct obs_core_video_mix {
 	gs_stagesurf_t *mapped_surfaces[NUM_CHANNELS];
 	int cur_texture;
 	volatile long raw_active;
+	volatile bool raw_desktop;
+	bool wait_for_capture;
+	uint64_t capture_deadline_ns;
+	/* These identifiers belong exclusively to the graphics thread. */
+	uint64_t raw_desktop_stamp;
+	uint64_t raw_epoch;
+	uint64_t staged_epoch[NUM_TEXTURES];
 	volatile long gpu_encoder_active;
 	bool gpu_was_active;
 	bool raw_was_active;
+	uint64_t readback_retry_ns;
 	bool was_active;
 	pthread_mutex_t gpu_encoder_mutex;
 	struct deque gpu_encoder_queue;
 	struct deque gpu_encoder_avail_queue;
+	volatile bool desktop_replay;
+	volatile bool game_recording;
+	size_t encode_textures;
+	bool grow_encode_textures;
+	struct matrix4 desktop_transform;
+	uint64_t desktop_repeats;
 	DARRAY(obs_encoder_t *) gpu_encoders;
 	os_sem_t *gpu_encode_semaphore;
 	os_event_t *gpu_encode_inactive;
@@ -330,6 +346,9 @@ struct obs_core_video_mix {
 
 extern struct obs_core_video_mix *
 obs_create_video_mix(struct obs_video_info *ovi);
+extern bool obs_add_encode_texture(struct obs_core_video_mix *video);
+extern uint64_t obs_desktop_stamp(struct obs_core_video_mix *video);
+extern bool obs_ensure_copy_surfaces(struct obs_core_video_mix *video);
 extern void obs_free_video_mix(struct obs_core_video_mix *video);
 
 struct obs_core_video {
@@ -540,7 +559,7 @@ extern void
 start_raw_video(video_t *video, const struct video_scale_info *conversion,
 		uint32_t frame_rate_divisor,
 		void (*callback)(void *param, struct video_data *frame),
-		void *param);
+		void *param, obs_data_t *capture_settings);
 extern void stop_raw_video(video_t *video,
 			   void (*callback)(void *param,
 					    struct video_data *frame),

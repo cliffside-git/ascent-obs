@@ -280,14 +280,13 @@ static const char *render_output_texture_name = "render_output_texture";
 static inline gs_texture_t *
 render_output_texture(struct obs_core_video_mix *mix)
 {
-	struct obs_video_info *const ovi = &mix->ovi;
 	gs_texture_t *texture = mix->render_texture;
 	gs_texture_t *target = mix->output_texture;
-	const uint32_t width = gs_texture_get_width(target);
-	const uint32_t height = gs_texture_get_height(target);
-	if ((width == ovi->base_width) && (height == ovi->base_height))
+	if (!target)
 		return texture;
 
+	const uint32_t width = gs_texture_get_width(target);
+	const uint32_t height = gs_texture_get_height(target);
 	profile_start(render_output_texture_name);
 
 	gs_effect_t *effect = get_scale_effect(mix, width, height);
@@ -479,8 +478,19 @@ stage_output_texture(struct obs_core_video_mix *video, int cur_texture,
 
 static inline bool queue_frame(struct obs_core_video_mix *video,
 			       bool raw_active,
-			       struct obs_vframe_info *vframe_info)
+			       struct obs_vframe_info *vframe_info, uint64_t stamp)
 {
+	/* Keep the original ten-frame headroom for bursts without reserving
+	 * all of it up front. Both locks are held here. */
+	const size_t spare = os_atomic_load_bool(&video->game_recording) ? 2 : 1;
+	if (video->grow_encode_textures &&
+	    video->gpu_encoder_avail_queue.size <= spare * sizeof(struct obs_tex_frame) &&
+	    video->encode_textures < NUM_ENCODE_TEXTURES &&
+	    !obs_add_encode_texture(video)) {
+		video->grow_encode_textures = false;
+		blog(LOG_WARNING, "Could not grow the encoder texture pool");
+	}
+
 	bool duplicate =
 		!video->gpu_encoder_avail_queue.size ||
 		(video->gpu_encoder_queue.size && vframe_info->count > 1);
@@ -534,6 +544,8 @@ static inline bool queue_frame(struct obs_core_video_mix *video,
 		tf.tex_uv = tex_uv;
 	}
 
+	tf.desktop_stamp = stamp;
+	tf.repeated_desktop = false;
 	tf.count = 1;
 	tf.timestamp = vframe_info->timestamp;
 	tf.released = true;
@@ -552,15 +564,15 @@ finish:
 extern void full_stop(struct obs_encoder *encoder);
 
 static inline void encode_gpu(struct obs_core_video_mix *video, bool raw_active,
-			      struct obs_vframe_info *vframe_info)
+			      struct obs_vframe_info *vframe_info, uint64_t stamp)
 {
-	while (queue_frame(video, raw_active, vframe_info))
+	while (queue_frame(video, raw_active, vframe_info, stamp))
 		;
 }
 
 static const char *output_gpu_encoders_name = "output_gpu_encoders";
 static void output_gpu_encoders(struct obs_core_video_mix *video,
-				bool raw_active)
+				bool raw_active, uint64_t stamp)
 {
 	profile_start(output_gpu_encoders_name);
 
@@ -574,23 +586,115 @@ static void output_gpu_encoders(struct obs_core_video_mix *video,
 			sizeof(vframe_info));
 
 	pthread_mutex_lock(&video->gpu_encoder_mutex);
-	encode_gpu(video, raw_active, &vframe_info);
+	encode_gpu(video, raw_active, &vframe_info, stamp);
 	pthread_mutex_unlock(&video->gpu_encoder_mutex);
 
 end:
 	profile_end(output_gpu_encoders_name);
 }
 
+/* The encoder keeps one frame queued. When that exact picture is still
+ * current, give it one more presentation using the existing repeat path.
+ * Never replay a frame in flight or skip an input tick or encoded packet. */
+static bool repeat_desktop(struct obs_core_video_mix *video, uint64_t stamp)
+{
+	struct obs_vframe_info info;
+	if (!stamp || !video->vframe_info_buffer_gpu.size)
+		return false;
+	deque_peek_front(&video->vframe_info_buffer_gpu, &info, sizeof(info));
+	if (info.count != 1)
+		return false;
+
+	bool reused = false;
+	pthread_mutex_lock(&video->gpu_encoder_mutex);
+	struct deque *queue = &video->gpu_encoder_queue;
+	if (queue->size == sizeof(struct obs_tex_frame)) {
+		struct obs_tex_frame *tf = deque_data(queue, 0);
+		if (tf->desktop_stamp == stamp && tf->count == 1 &&
+		    tf->timestamp + video_output_get_frame_time(video->video) ==
+			    info.timestamp) {
+			tf->count++;
+			tf->repeated_desktop = true;
+			deque_pop_front(&video->vframe_info_buffer_gpu, NULL, sizeof(info));
+			os_sem_post(video->gpu_encode_semaphore);
+			video->desktop_repeats++;
+			reused = true;
+		}
+	}
+	pthread_mutex_unlock(&video->gpu_encoder_mutex);
+	return reused;
+}
+
+/* Scoped to the current view draw. Displays and unrelated mixes cannot
+ * unblock startup. This is a source readiness signal, never a pixel test. */
+static THREAD_LOCAL struct obs_core_video_mix *waiting_mix;
+
+void obs_capture_frame_drawn(void)
+{
+	if (waiting_mix)
+		waiting_mix->capture_deadline_ns = 0;
+}
+
 static inline void render_video(struct obs_core_video_mix *video,
 				bool raw_active, const bool gpu_active,
 				int cur_texture)
 {
+	uint64_t stamp = 0;
+	const bool single_gpu = gpu_active && !raw_active && video->gpu_conversion &&
+				obs->video.mixes.num == 1;
+	const bool batch_game = single_gpu && os_atomic_load_bool(&video->game_recording);
+	const bool single_raw = raw_active && !gpu_active && video->gpu_conversion &&
+				obs->video.mixes.num == 1 &&
+				os_atomic_load_long(&video->raw_active) == 1 &&
+				os_atomic_load_bool(&video->raw_desktop);
+	if (single_raw || (single_gpu && os_atomic_load_bool(&video->desktop_replay))) {
+		pthread_mutex_lock(&obs->data.draw_callbacks_mutex);
+		bool callbacks = obs->data.draw_callbacks.num ||
+				 obs->data.rendered_callbacks.num;
+		pthread_mutex_unlock(&obs->data.draw_callbacks_mutex);
+		if (!callbacks)
+			stamp = obs_desktop_stamp(video);
+		if (single_gpu && repeat_desktop(video, stamp)) {
+			/* The main texture is still current for previews and
+			 * the recorder's black-frame watchdog. */
+			video->texture_rendered = true;
+			return;
+		}
+	}
+
+	if (raw_active) {
+		/* Only reuse an uninterrupted run of the same scene. A callback,
+		 * transform change or invalid source breaks the run even if the
+		 * monitor later reports the same generation. Warm both staging
+		 * slots before skipping the draw and the GPU readback copy. */
+		if (stamp && stamp != video->raw_desktop_stamp)
+			video->raw_epoch++;
+		video->raw_desktop_stamp = stamp;
+		const uint64_t epoch = stamp ? video->raw_epoch : 0;
+		if (epoch && video->textures_copied[cur_texture] &&
+		    video->staged_epoch[cur_texture] == epoch) {
+			unmap_last_surface(video);
+			video->texture_rendered = true;
+			return;
+		}
+		video->staged_epoch[cur_texture] = epoch;
+	}
+
 	gs_begin_scene();
 
 	gs_enable_depth_test(false);
 	gs_set_cull_mode(GS_NEITHER);
 
+	if (video->capture_deadline_ns)
+		waiting_mix = video;
 	render_main_texture(video);
+	waiting_mix = NULL;
+
+	/* Keep rendering the view (including privacy checks), but don't
+	 * stage a placeholder or enqueue a timestamp for it. Paired audio
+	 * will align to the first submitted video frame as usual. */
+	if (video->capture_deadline_ns)
+		raw_active = false;
 
 	if (raw_active || gpu_active) {
 		gs_texture_t *const *convert_textures = video->convert_textures;
@@ -602,10 +706,13 @@ static inline void render_video(struct obs_core_video_mix *video,
 		if (gpu_active) {
 			convert_textures = video->convert_textures_encode;
 #ifdef _WIN32
-			copy_surfaces = video->copy_surfaces_encode;
+			copy_surfaces = &video->copy_surfaces_encode[cur_texture];
 			channel_count = 1;
 #endif
-			gs_flush();
+			/* Submit rendering and conversion together on the same
+			 * context. Still flush before sharing every game frame. */
+			if (!stamp && !batch_game)
+				gs_flush();
 		}
 
 		if (video->gpu_conversion) {
@@ -615,7 +722,7 @@ static inline void render_video(struct obs_core_video_mix *video,
 
 		if (gpu_active) {
 			gs_flush();
-			output_gpu_encoders(video, raw_active);
+			output_gpu_encoders(video, raw_active, stamp);
 		}
 
 		if (raw_active) {
@@ -629,6 +736,25 @@ static inline void render_video(struct obs_core_video_mix *video,
 	gs_enable_blending(true);
 
 	gs_end_scene();
+}
+
+/* Both staging slots must be current. Probe the CPU queue before mapping
+ * the previous slot. A miss leaves timing and skipped-frame accounting to
+ * the normal download path. */
+static bool repeat_staged_frame(struct obs_core_video_mix *video, int cur, int prev)
+{
+	const uint64_t epoch = video->staged_epoch[prev];
+	struct obs_vframe_info info;
+	if (!epoch || epoch != video->staged_epoch[cur] ||
+	    !video->textures_copied[prev] ||
+	    video->vframe_info_buffer.size < sizeof(info))
+		return false;
+
+	deque_peek_front(&video->vframe_info_buffer, &info, sizeof(info));
+	if (!video_output_try_repeat(video->video, info.count, info.timestamp, epoch))
+		return false;
+	deque_pop_front(&video->vframe_info_buffer, NULL, sizeof(info));
+	return true;
 }
 
 static inline bool download_frame(struct obs_core_video_mix *video,
@@ -865,7 +991,8 @@ static inline void copy_rgbx_frame(struct video_frame *output,
 }
 
 static inline void output_video_data(struct obs_core_video_mix *video,
-				     struct video_data *input_frame, int count)
+				     struct video_data *input_frame, int count,
+				     uint64_t epoch)
 {
 	const struct video_output_info *info;
 	struct video_frame output_frame;
@@ -873,18 +1000,20 @@ static inline void output_video_data(struct obs_core_video_mix *video,
 
 	info = video_output_get_info(video->video);
 
-	locked = video_output_lock_frame(video->video, &output_frame, count,
-					 input_frame->timestamp);
-	if (locked) {
+	bool reused;
+	locked = video_output_lock_frame_cached(video->video, &output_frame,
+						count, input_frame->timestamp,
+						epoch, &reused);
+	if (locked && !reused) {
 		if (video->gpu_conversion) {
 			set_gpu_converted_data(&output_frame, input_frame,
 					       info);
 		} else {
 			copy_rgbx_frame(&output_frame, input_frame, info);
 		}
-
-		video_output_unlock_frame(video->video);
 	}
+	if (locked)
+		video_output_unlock_frame(video->video);
 }
 
 static inline void video_sleep(struct obs_core_video *video, uint64_t *p_time,
@@ -921,7 +1050,7 @@ static inline void video_sleep(struct obs_core_video *video, uint64_t *p_time,
 		bool raw_active = video->raw_was_active;
 		bool gpu_active = video->gpu_was_active;
 
-		if (raw_active)
+		if (raw_active && !video->capture_deadline_ns)
 			deque_push_back(&video->vframe_info_buffer,
 					&vframe_info, sizeof(vframe_info));
 		if (gpu_active)
@@ -959,7 +1088,7 @@ static inline void output_frame(struct obs_core_video_mix *video)
 	GS_DEBUG_MARKER_END();
 	profile_end(output_frame_render_video_name);
 
-	if (raw_active) {
+	if (raw_active && !repeat_staged_frame(video, cur_texture, prev_texture)) {
 		profile_start(output_frame_download_frame_name);
 		frame_ready = download_frame(video, prev_texture, &frame);
 		profile_end(output_frame_download_frame_name);
@@ -979,7 +1108,8 @@ static inline void output_frame(struct obs_core_video_mix *video)
 
 		frame.timestamp = vframe_info.timestamp;
 		profile_start(output_frame_output_video_data_name);
-		output_video_data(video, &frame, vframe_info.count);
+		output_video_data(video, &frame, vframe_info.count,
+				  video->staged_epoch[prev_texture]);
 		profile_end(output_frame_output_video_data_name);
 	}
 
@@ -1017,6 +1147,8 @@ static void clear_base_frame_data(struct obs_core_video_mix *video)
 
 static void clear_raw_frame_data(struct obs_core_video_mix *video)
 {
+	video->raw_desktop_stamp = 0;
+	memset(video->staged_epoch, 0, sizeof(video->staged_epoch));
 	memset(video->textures_copied, 0, sizeof(video->textures_copied));
 	deque_free(&video->vframe_info_buffer);
 }
@@ -1138,12 +1270,34 @@ static inline void update_active_state(struct obs_core_video_mix *video)
 	bool raw_active = os_atomic_load_long(&video->raw_active) > 0;
 	const bool gpu_active =
 		os_atomic_load_long(&video->gpu_encoder_active) > 0;
+	if (raw_active && !raw_was_active) {
+		/* Don't queue raw timestamps until readback is possible.
+		 * Keep GPU encoding alive under memory pressure. */
+		uint64_t now = os_gettime_ns();
+		if (now < video->readback_retry_ns) {
+			raw_active = false;
+		} else if (!obs_ensure_copy_surfaces(video)) {
+			blog(LOG_ERROR, "Failed to allocate video readback surfaces");
+			video->readback_retry_ns = now + 1000000000ULL;
+			raw_active = false;
+		}
+	}
 	const bool active = raw_active || gpu_active;
 
 	if (!was_active && active)
 		clear_base_frame_data(video);
-	if (!raw_was_active && raw_active)
+	if (!raw_was_active && raw_active) {
 		clear_raw_frame_data(video);
+		/* Only the first quarter second can be deferred. A minimized
+		 * or unresponsive target must not prevent output forever. */
+		if (video->wait_for_capture)
+			video->capture_deadline_ns = os_gettime_ns() + 250000000;
+	}
+	if (video->capture_deadline_ns &&
+	    (!raw_active || gpu_active || !video->wait_for_capture ||
+	     obs->video.mixes.num != 1 ||
+	     os_gettime_ns() >= video->capture_deadline_ns))
+		video->capture_deadline_ns = 0;
 	if (!gpu_was_active && gpu_active)
 		clear_gpu_frame_data(video);
 
