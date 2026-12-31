@@ -102,6 +102,54 @@ void TestDecision() {
                "not_active") == 0);
 }
 
+void TestGuardedRetry() {
+  const auto follow = Requested(kFollow);
+  settings::GuardedSwapRetry retry;
+  CHECK(!retry.Take(follow, 123, 0));
+  // #1053: ordinary DXGI starts but the guard sees no matching frame
+  // for 15 s. Only the next swap gets a new reader under the guard.
+  retry.TimedOut(follow, 123, "capture_mismatch", false, 15000);
+  CHECK(retry.Take(follow, 123, 27000));
+  CHECK(!retry.Take(follow, 123, 27001));
+  retry.TimedOut(follow, 123, "capture_mismatch", true, 42000);
+  CHECK(!retry.Take(follow, 123, 74000));
+  CHECK(settings::FollowWindowActive(follow));
+  CHECK(follow.method == 1);
+
+  for (const char* reason : {"settling", "window_gone", "covered",
+                             "unfocused", "unknown", ""}) {
+    retry.TimedOut(follow, 123, reason, false, 0);
+    CHECK(!retry.Take(follow, 123, 12000));
+  }
+  auto arm = [&]() {
+    retry.TimedOut(follow, 123, "capture_mismatch", false, 0);
+  };
+  arm();
+  CHECK(!retry.Take(follow, 124, 12000));
+  CHECK(!retry.Take(follow, 123, 12001));
+  arm();
+  CHECK(!retry.Take(follow, 123, 45001));
+  arm();
+  CHECK(retry.Take(follow, 123, 32000));
+  arm();
+  retry = {};  // output stopped
+  CHECK(!retry.Take(follow, 123, 12000));
+  retry.TimedOut(follow, 0, "capture_mismatch", false, 0);
+  CHECK(!retry.Take(follow, 0, 12000));
+  for (int i = 0; i < 4; ++i) {
+    auto other = follow;
+    if (i == 0) other.follow_window = 778;
+    if (i == 1) other.follow_window = 0;
+    if (i == 2) other.method = 2;
+    if (i == 3) other.brb_when_unfocused = false;
+    arm();
+    CHECK(!retry.Take(other, 123, 12000));
+    CHECK(!retry.Take(follow, 123, 12001));
+    retry.TimedOut(other, 123, "capture_mismatch", false, 0);
+    CHECK(!retry.Take(follow, 123, 12000));
+  }
+}
+
 void TestEvent() {
   printf("SOURCE_SWAPPED payload\n");
   OBSDataAutoRelease ok = obs_data_create();
@@ -119,6 +167,7 @@ void TestEvent() {
 int main(int, char**) {
   TestProtocolNumbers();
   TestDecision();
+  TestGuardedRetry();
   TestEvent();
 
   printf(failures ? "FAILED (%d)\n" : "ALL PASSED\n", failures);

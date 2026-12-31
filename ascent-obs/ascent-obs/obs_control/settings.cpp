@@ -311,6 +311,34 @@ bool settings::StretchAfterLaterStart(const MonitorConfig& running,
   return FollowWindowActive(requested) ? requested.stretch : running.stretch;
 }
 
+int settings::MonitorReaderMethod(const MonitorConfig& config, bool retry_wgc) {
+  constexpr int kMethodWgc = 2;
+  return retry_wgc && FollowWindowActive(config) ? kMethodWgc : config.method;
+}
+
+void settings::GuardedSwapRetry::TimedOut(const MonitorConfig& config,
+                                          int64_t monitor,
+                                          const std::string& reason,
+                                          bool tried_wgc, uint64_t now_ms) {
+  *this = {};
+  if (!tried_wgc && monitor && FollowWindowActive(config) &&
+      reason == "capture_mismatch") {
+    window_ = config.follow_window;
+    monitor_ = monitor;
+    failed_at_ = now_ms;
+  }
+}
+
+bool settings::GuardedSwapRetry::Take(const MonitorConfig& config,
+                                      int64_t monitor, uint64_t now_ms) {
+  // The desktop waits 10 or 30 seconds and checks fullscreen again.
+  const bool retry = window_ && window_ == config.follow_window &&
+                     monitor_ == monitor && FollowWindowActive(config) &&
+                     now_ms - failed_at_ <= 45000;
+  *this = {};
+  return retry;
+}
+
 settings::SourceSwap settings::DecideSourceSwap(const SourceSwapFacts& facts,
                                                const MonitorConfig& requested) {
   if (!facts.output_active) {

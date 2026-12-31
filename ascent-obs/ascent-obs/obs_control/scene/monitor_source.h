@@ -86,6 +86,8 @@ public:
   // one scene update, so not one frame renders it before its owner shows it
   // (SWAP_TO_FOLLOW_WINDOW joins a running recording)
   void InsertHidden(bool hidden) { insert_hidden_ = hidden; }
+  void PreferGuardedWgc() { prefer_guarded_wgc_ = true; }
+  bool prefers_guarded_wgc() const { return prefer_guarded_wgc_; }
 
   // the black-texture fallback: the same monitor through GDI, built from
   // the replaced source's whole |config| (window, cursor, method, BRB mode)
@@ -111,6 +113,7 @@ private:
   bool compatible_mode_;
   bool desktop_front_ = true;
   bool blocked_ = false;
+  bool prefer_guarded_wgc_ = false;
   bool insert_hidden_ = false;
   // the follow-window guard: attached before the source is in the scene,
   // never removed (PROTOCOL rule 8)

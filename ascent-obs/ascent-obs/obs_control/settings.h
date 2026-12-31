@@ -250,6 +250,25 @@ const char* SourceSwapReason(SourceSwap swap);
 // and leaves the window capture as it was (checked once a second).
 const unsigned long kSourceSwapTimeoutMs = 15000;
 
+// A timed-out DXGI swap may have opened the monitor without ever
+// delivering a matching image. Give only the next guarded swap of this
+// same target a different backend. Never change the wire method or the
+// rules for attaching a follow-window filter.
+class GuardedSwapRetry {
+ public:
+  void TimedOut(const MonitorConfig& config, int64_t monitor,
+                const std::string& reason, bool tried_wgc, uint64_t now_ms);
+  bool Take(const MonitorConfig& config, int64_t monitor, uint64_t now_ms);
+
+ private:
+  uint64_t window_ = 0;
+  int64_t monitor_ = 0;
+  uint64_t failed_at_ = 0;
+};
+
+// Internal monitor backend only. Never pass this to FollowWindowActive.
+int MonitorReaderMethod(const MonitorConfig& config, bool retry_wgc);
+
 // SOURCE_SWAPPED payload: {"ok": bool, "reason": string}
 void FillSourceSwappedEvent(obs_data_t* out, bool ok, const char* reason);
 };

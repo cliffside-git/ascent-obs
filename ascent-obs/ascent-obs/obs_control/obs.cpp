@@ -496,6 +496,7 @@ void OBS::OnOutputStopped() {
   {
     // the recording ended while a swap waited: nothing left to swap
     libascentobs::CriticalSectionLock locker(sync_);
+    swap_retry_ = {};
     if (source_swap_pending_) {
       FinishSourceSwap(false, "output_stopped");
     }
@@ -1814,6 +1815,11 @@ void OBS::SwapToFollowWindow(int identifier, OBSData& data) {
   // follow-window mode: the guard decides tabbed out on its own rules
   created->SetDesktopFront(true);
   created->InsertHidden(true);
+  if (swap_retry_.Take(requested,
+                       settings::ParseHandle(monitor_setting, "monitor_handle"),
+                       GetTickCount64())) {
+    created->PreferGuardedWgc();
+  }
   // created hidden: a hidden item is never rendered, so no frame comes from
   // it before it is under the window source
   if (!created->Create(monitor_setting, scene_->get_scene(), false) ||
@@ -1863,6 +1869,11 @@ void OBS::CheckSourceSwapDeadline() {
   blog(LOG_WARNING, "source swap: the guard never showed the game within %lu "
                     "ms (last: %s); window capture stays",
        settings::kSourceSwapTimeoutMs, last);
+  if (monitor_source_ && monitor_source_->follows_window()) {
+    swap_retry_.TimedOut(monitor_source_->config(),
+                         monitor_source_->monitor_handle(), last,
+                         monitor_source_->prefers_guarded_wgc(), GetTickCount64());
+  }
   FinishSourceSwap(false, "timeout");
 }
 
