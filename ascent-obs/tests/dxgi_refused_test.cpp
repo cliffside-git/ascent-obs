@@ -293,7 +293,7 @@ struct Run {
 // monitor_capture settings, and the guard deciding about a game window that
 // covers most of the monitor, in front, unchanged since the pass started (so
 // any image composed after that start shows it).
-Run CapturePass(HMONITOR monitor, double seconds) {
+Run CapturePass(HMONITOR monitor, double seconds, int reader = 1) {
   MONITORINFO mi = {sizeof(mi)};
   GetMonitorInfo(monitor, &mi);
   Rect monitor_rect;
@@ -328,7 +328,7 @@ Run CapturePass(HMONITOR monitor, double seconds) {
   OBSDataAutoRelease settings = obs_data_create();
   settings::FillMonitorCaptureSettings(
       settings, settings::NormalizeHandle((long long)(intptr_t)monitor), 0,
-      false, 1);
+      false, reader);
   OBSSourceAutoRelease source =
       obs_source_create_private("monitor_capture", "monitor capture", settings);
   obs_source_inc_showing(source);
@@ -377,6 +377,28 @@ void TestRefusedMonitor(HMONITOR monitor) {
   CHECK(CountLines("DXGI duplication refused") == 0);
   CHECK(CountLines("\tmethod: DXGI") > 0);
   CHECK(CountLines("\tmethod: WGC") == 0);
+
+  // #1053: simulate the timeout while DXGI itself is available. Exercise
+  // the real WGC reader and frame checks without poisoning normal starts.
+  settings::MonitorConfig config;
+  config.follow_window = 777;
+  config.method = 1;
+  config.brb_when_unfocused = true;
+  settings::GuardedSwapRetry retry;
+  const int64_t handle = settings::NormalizeHandle((long long)(intptr_t)monitor);
+  retry.TimedOut(config, handle, "capture_mismatch", false, 15000);
+  const int reader = settings::MonitorReaderMethod(
+      config, retry.Take(config, handle, 27000));
+  CHECK(reader == 2);
+  CHECK(settings::FollowWindowActive(config));
+  ClearLog();
+  Run backup = CapturePass(monitor, 6.0, reader);
+  CHECK(CountLines("\tmethod: WGC") > 0);
+  CHECK(backup.frame_valid && backup.area_is_monitor && backup.present_in_run);
+  CHECK(backup.last == Reason::kGame);
+  CHECK(settings::MonitorReaderMethod(config, retry.Take(config, handle, 28000)) == 1);
+  config.brb_when_unfocused = false;
+  CHECK(settings::MonitorReaderMethod(config, true) == 1);
 
   printf("DXGI refuses with 887A0004 (ticket 1284): WGC, once\n");
   SetRefuse(true);

@@ -10,6 +10,7 @@
 #include <base/critical_section_lock.h>
 
 #include "obs_control/advanced_output.h"
+#include "obs_control/settings.h"
 #include "obs_control/scene/game_capture_source_delegate.h"
 #include "obs_control/obs_control_communications.h"
 #include "obs_control/obs_display_tester.h"
@@ -355,6 +356,7 @@ private:
   std::unique_ptr<libascentobs::TimerQueueTimer> stop_replay_timer_;
   // SWAP_TO_FOLLOW_WINDOW waiting for the new source's guard to show the
   // game (under sync_)
+  settings::GuardedSwapRetry swap_retry_;
   bool source_swap_pending_ = false;
   int source_swap_identifier_ = 0;
   ULONGLONG source_swap_deadline_ = 0;

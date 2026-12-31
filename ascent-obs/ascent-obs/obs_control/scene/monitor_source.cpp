@@ -187,9 +187,15 @@ bool MonitorSource::CreateMonitorsSource(obs_scene_t* scene,
   //MessageBox(NULL, L"MonitorSource", L"MonitorSource", 0);
 
   obs_data_t *moitor_settings = obs_data_create();
+  // Keep the original protocol config for the guard below. Only change
+  // the underlying reader of a hidden swap candidate.
+  const int reader = settings::MonitorReaderMethod(
+      config_, prefer_guarded_wgc_ && !compatible && insert_hidden_);
+  if (reader != config_.method) {
+    blog(LOG_INFO, "source swap: retrying mismatched frames with guarded WGC");
+  }
   settings::FillMonitorCaptureSettings(moitor_settings, monitor_handle_,
-                                       monitor_index_, config_.cursor,
-                                       config_.method);
+                                       monitor_index_, config_.cursor, reader);
 
   obs_source_t* source = obs_source_create(
       !compatible ?"monitor_capture" :"monitor_capture_low",
