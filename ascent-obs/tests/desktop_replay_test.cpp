@@ -6,6 +6,7 @@
 #include <cstring>
 #include <initializer_list>
 
+#include "obs_control/encoder_video.h"
 #include "obs_control/settings.h"
 #include "obs_control/picture_probe.h"
 #include <vector>
@@ -394,6 +395,43 @@ void TestVideoResetWithAudio() {
   }
 }
 
+bool AttachFaults(obs_encoder_t* encoder) {
+  __try {
+    obs_control::AttachEncoderVideo(encoder, obs_get_video());
+    return false;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return true;
+  }
+}
+
+// A video reset frees the output an idle encoder still points to. Stand in
+// for it with a page that is really gone, so any read of it faults every time
+// and not only when the heap has returned the memory. A video_t starts with
+// its video_output_info, the only part the encoder setters read.
+void TestEncoderAfterVideoReset() {
+  OBSEncoderAutoRelease encoder = obs_video_encoder_create("test_encoder", "reset", nullptr, nullptr);
+  CHECK(encoder != nullptr);
+  CHECK(obs_get_video() != nullptr);
+  if (!encoder || !obs_get_video()) return;
+  void* page = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+  CHECK(page != nullptr);
+  if (!page) return;
+  auto info = static_cast<video_output_info*>(page);
+  info->fps_num = 60;
+  info->fps_den = 1;
+  info->width = 1280;
+  info->height = 720;
+  obs_encoder_set_video(encoder, static_cast<video_t*>(page));
+  obs_encoder_set_scaled_size(encoder, 640, 360);
+  CHECK(obs_encoder_scaling_enabled(encoder));
+  DWORD old = 0;
+  CHECK(VirtualProtect(page, 4096, PAGE_NOACCESS, &old));
+  CHECK(!AttachFaults(encoder));
+  CHECK(obs_encoder_video(encoder) == obs_get_video());
+  CHECK(!obs_encoder_scaling_enabled(encoder));
+  VirtualFree(page, 0, MEM_RELEASE);
+}
+
 void TestRaw(uint32_t size, video_format format) {
   obs_video_info v = {};
   v.graphics_module = "libobs-d3d11";
@@ -443,6 +481,7 @@ int main() {
   // I420 exercises eager readback even on drivers with native NV12 textures.
   TestRaw(128, VIDEO_FORMAT_I420);
   TestVideoResetWithAudio();
+  TestEncoderAfterVideoReset();
   obs_shutdown();
   printf(failures ? "FAILED (%d)\n" : "ALL PASSED\n", failures);
   return failures ? 1 : 0;

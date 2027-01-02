@@ -4,6 +4,7 @@
 #include <util/platform.h>
 #include <util/dstr.h>
 #include <util/util.hpp>
+#include "obs_control/encoder_video.h"
 #include "obs_control/settings.h"
 #include "audio-encoders.hpp"
 
@@ -330,9 +331,6 @@ void AdvancedOutput::Update() {
 //------------------------------------------------------------------------------
 inline void AdvancedOutput::SetupRecording() {
   //obs_data_t *settings = obs_data_create();
-  unsigned int cx = 0;
-  unsigned int cy = 0;
-
   if (!recording_video_encoder_) {
     blog(LOG_ERROR, "setup encoder: no video encoder!");
     return;
@@ -346,8 +344,7 @@ inline void AdvancedOutput::SetupRecording() {
   }
 
   blog(LOG_INFO, "setup video encoder");
-  obs_encoder_set_scaled_size(recording_video_encoder_, cx, cy);
-  obs_encoder_set_video(recording_video_encoder_, obs_get_video());
+  AttachEncoderVideo(recording_video_encoder_, obs_get_video());
   
 }
 
